@@ -2,6 +2,6 @@
   "searchRouting": {
     "providers": ["parallel-mcp", "exa", "anysearch", "duckduckgo"],
     "useCurrentModel": false,
-    "fallbackOn": ["auth", "unsupported", "transient", "quota", "network", "invalid-response"]
+    "fallbackOn": ["unsupported", "transient", "quota", "network", "invalid-response"]
   }
 }
