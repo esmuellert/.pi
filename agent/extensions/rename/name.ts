@@ -62,10 +62,14 @@ export const INSTRUCTION =
  * something weaker. The fallback exists so that an account without this model
  * gets a name rather than an error.
  */
-export const WRITER = "claude-sonnet-4.6";
+export const WRITER = "gemini-4-hydrogen";
+export const WRITER_THINKING_LEVEL = "low" as const;
+export const WRITER_MAX_TOKENS = 600;
 
 /** The model to ask, preferring the pinned one and falling back on price. */
 export function pick(models: readonly Model<Api>[]): Model<Api> | undefined {
+	const copilotPreferred = models.find((model) => model.provider === "github-copilot" && model.id === WRITER);
+	if (copilotPreferred) return copilotPreferred;
 	const pinned = models.find((model) => model.id === WRITER);
 	if (pinned) return pinned;
 	const priced = models.filter((model) => typeof model.cost?.input === "number");
@@ -120,7 +124,7 @@ export function transcript(messages: readonly ContextMessage[]): string {
  * is longer than theirs, so the instruction was buried deeper.
  */
 export function ask(conversation: string): string {
-	return `THE CONVERSATION:\n${conversation}`;
+	return `THE CONVERSATION:\n${conversation}\n\nOutput only the short session title (at most six words), nothing else.`;
 }
 
 /**
@@ -153,14 +157,16 @@ export async function nameFor(
 	if (!conversation) return undefined;
 	const model = registry && pick(registry.getAvailable());
 	if (!registry || !model) return undefined;
-	const answer = await registry.complete(
-		model,
-		{
-			systemPrompt: INSTRUCTION,
-			messages: [{ role: "user", timestamp: Date.now(), content: ask(conversation) }],
-		},
-		{ thinkingLevel: "off" },
-	);
+	const context = {
+		systemPrompt: INSTRUCTION,
+		messages: [{ role: "user" as const, timestamp: Date.now(), content: ask(conversation) }],
+	};
+	const answer = typeof registry.streamSimple === "function"
+		? await registry.streamSimple(model, context, {
+			reasoning: WRITER_THINKING_LEVEL,
+			maxTokens: WRITER_MAX_TOKENS,
+		}).result()
+		: await registry.complete(model, context, { maxTokens: WRITER_MAX_TOKENS });
 	const text = (answer.content ?? [])
 		.filter((part): part is { type: "text"; text: string } => (part as { type?: string }).type === "text")
 		.map((part) => part.text)
