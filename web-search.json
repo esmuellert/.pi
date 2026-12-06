@@ -1,9 +1,7 @@
 {
-  "openaiSearchModel": "gpt-5.6-luna",
-  "openaiSearchProviders": ["openai-codex"],
   "searchRouting": {
-    "providers": ["openai", "parallel-mcp", "exa", "anysearch", "duckduckgo"],
+    "providers": ["parallel-mcp", "exa", "anysearch", "duckduckgo"],
     "useCurrentModel": false,
-    "fallbackOn": ["unsupported", "transient", "quota", "network", "invalid-response"]
+    "fallbackOn": ["auth", "unsupported", "transient", "quota", "network", "invalid-response"]
   }
 }
