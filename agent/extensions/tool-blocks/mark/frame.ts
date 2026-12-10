@@ -41,7 +41,7 @@ export const GUTTER = MARK_COLUMNS + MARK_GAP;
  */
 export function withMark(inner: Component, mark: string): Component {
 	return {
-		render(width: number): string[] {
+		render(width: number): readonly string[] {
 			// The inner component never learns about the gutter, so it wraps and
 			// truncates against the width it will actually be drawn in.
 			const lines = inner.render(Math.max(1, width - GUTTER));

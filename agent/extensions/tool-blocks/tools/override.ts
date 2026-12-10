@@ -53,12 +53,12 @@ const OUTPUT = "__toolBlocksOutput";
  */
 export type Presentation = {
 	readonly retitle?: (
-		rendered: () => string[],
+		rendered: () => readonly string[],
 		width: number,
 		args: RenderArgs,
 		theme: Theme,
 		context: RenderContext,
-	) => string[] | undefined;
+	) => readonly string[] | undefined;
 	readonly frame?: (inner: Component, args: RenderArgs, theme: Theme, context: RenderContext) => Component;
 	/**
 	 * Lines to add under everything else, after the result has arrived.
@@ -84,10 +84,10 @@ export type Presentation = {
  * The inner render is memoised per width so that a retitle which asks for it
  * and then declines does not pay for it twice.
  */
-function replacing(inner: Component, lines: (width: number, rendered: () => string[]) => string[] | undefined): Component {
-	let memo: { width: number; lines: string[] } | undefined;
+function replacing(inner: Component, lines: (width: number, rendered: () => readonly string[]) => readonly string[] | undefined): Component {
+	let memo: { width: number; lines: readonly string[] } | undefined;
 	const rendered = (width: number) => () => {
-		if (memo?.width !== width) memo = { width, lines: inner.render(width) };
+		if (!memo || memo.width !== width) memo = { width, lines: inner.render(width) };
 		return memo.lines;
 	};
 	return {
@@ -274,12 +274,12 @@ function fallbackResultComponent(
  * below that guard: an exception here reaches Box and the whole block vanishes,
  * pi's own "Took 0.0s" along with it.
  */
-function appending(inner: Component, extra: (width: number) => string[] | undefined): Component {
+function appending(inner: Component, extra: (width: number) => readonly string[] | undefined): Component {
 	return {
 		[WRAPPED]: inner,
-		render(width: number): string[] {
+		render(width: number): readonly string[] {
 			const lines = inner.render(width);
-			let tail: string[] | undefined;
+			let tail: readonly string[] | undefined;
 			try {
 				tail = extra(width);
 			} catch {
@@ -302,12 +302,12 @@ function unwrap(component: Component | undefined): Component | undefined {
 }
 
 /** A component that draws `inner`, then whatever `extra` says, inside the frame. */
-function framing(inner: Component, extra: (width: number) => string[] | undefined): Component {
+function framing(inner: Component, extra: (width: number) => readonly string[] | undefined): Component {
 	return {
 		[WRAPPED]: inner,
-		render(width: number): string[] {
+		render(width: number): readonly string[] {
 			const lines = inner.render(width);
-			let tail: string[] | undefined;
+			let tail: readonly string[] | undefined;
 			try {
 				tail = extra(width);
 			} catch {
@@ -334,7 +334,7 @@ function framing(inner: Component, extra: (width: number) => string[] | undefine
  * and the place from the last line with something on it. Nothing here names a
  * colour or a width, so a tool that frames itself differently is still matched.
  */
-function within(lines: string[], tail: string[], width: number): string[] {
+function within(lines: readonly string[], tail: readonly string[], width: number): string[] {
 	const content = lines.filter((line) => !blank(line));
 	const last = lines.findLastIndex((line) => !blank(line));
 	if (content.length === 0 || last < 0) return [...lines, ...tail];
