@@ -1,0 +1,11 @@
+{
+  "providers": {
+    "github-copilot": {
+      "modelOverrides": {
+        "gemini-4-carbon": {
+          "contextWindow": 600000
+        }
+      }
+    }
+  }
+}

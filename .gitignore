@@ -21,6 +21,7 @@
 !/agent/
 /agent/*
 !/agent/settings.json
+!/agent/models.json
 !/agent/AGENTS.md
 !/agent/keybindings.json
 
