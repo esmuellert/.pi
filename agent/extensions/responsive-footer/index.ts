@@ -10,6 +10,7 @@
  */
 
 import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -146,9 +147,18 @@ export function installResponsiveFooter(pi: ExtensionAPI, dependencies: Responsi
 		if (ctx.model?.provider === "openai-codex") void refreshCodexQuota(ctx);
 	};
 
+function isChatDir(dir: string, home: string): boolean {
+	const rel = relative(resolve(join(home, ".pi", "agent", "chat")), resolve(dir));
+	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
 	const factory = (ctx: ExtensionContext) => (tui: any, theme: any, footerData: any) => {
 		footerTui = tui;
-		const cfg = loadConfig();
+		const loaded = loadConfig();
+		const inChatMode = pi.getFlag?.("chat") === true || isChatDir(ctx.cwd, homedir());
+		const cfg = inChatMode && !loaded.hide.includes("cwd")
+			? { ...loaded, hide: [...loaded.hide, "cwd"] }
+			: loaded;
 		const unsub = footerData.onBranchChange(() => tui.requestRender());
 
 		return {
