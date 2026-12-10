@@ -33,9 +33,9 @@ function harness(availableModels = MODEL_SHORTCUTS) {
 
 describe("model shortcuts", () => {
 	const expected = [
-		["alt+1", "github-copilot/gemini-4-carbon"],
-		["alt+2", "github-copilot/gemini-4-neon"],
-		["alt+3", "github-copilot/claude-opus-5.5"],
+		["alt+1", "github-copilot/gemini-4-carbon", "low"],
+		["alt+2", "github-copilot/gemini-4-neon", "low"],
+		["alt+3", "github-copilot/claude-opus-5.5", "low"],
 	] as const;
 
 	it("registers the three requested shortcuts in order", () => {
@@ -43,13 +43,13 @@ describe("model shortcuts", () => {
 		assert.deepEqual([...app.shortcuts.keys()], expected.map(([key]) => key));
 	});
 
-	for (const [key, model] of expected) {
-		it(`${key} selects ${model} at max thinking`, async () => {
+	for (const [key, model, thinkingLevel] of expected) {
+		it(`${key} selects ${model} at ${thinkingLevel} thinking`, async () => {
 			const app = harness();
 			await app.shortcuts.get(key)!.handler(app.ctx);
 			assert.deepEqual(app.modelChanges, [model]);
-			assert.deepEqual(app.thinkingChanges, ["max"]);
-			assert.deepEqual(app.notices, [`Model: ${model}:max`]);
+			assert.deepEqual(app.thinkingChanges, [thinkingLevel]);
+			assert.deepEqual(app.notices, [`Model: ${model}:${thinkingLevel}`]);
 		});
 	}
 
@@ -58,6 +58,6 @@ describe("model shortcuts", () => {
 		await app.shortcuts.get("alt+1")!.handler(app.ctx);
 		assert.deepEqual(app.modelChanges, []);
 		assert.deepEqual(app.thinkingChanges, []);
-		assert.deepEqual(app.notices, ["alt+1: github-copilot/gemini-4-carbon:max is unavailable"]);
+		assert.deepEqual(app.notices, ["alt+1: github-copilot/gemini-4-carbon:low is unavailable"]);
 	});
 });

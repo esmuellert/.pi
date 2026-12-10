@@ -1,6 +1,6 @@
 # Model shortcuts
 
-All shortcuts select the model at **max** thinking for the current session.
+All shortcuts select the model at **low** thinking for the current session.
 They do not change the startup default.
 
 | Shortcut | Provider | Model |
