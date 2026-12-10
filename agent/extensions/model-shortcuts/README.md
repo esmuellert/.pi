@@ -6,7 +6,7 @@ They do not change the startup default.
 | Shortcut | Provider | Model |
 |---|---|---|
 | Alt+1 | GitHub Copilot | `gemini-4-carbon` |
-| Alt+2 | GitHub Copilot | `gemini-4-argon` |
+| Alt+2 | GitHub Copilot | `gemini-4-neon` |
 | Alt+3 | GitHub Copilot | `claude-opus-5.5` |
 
 Run `/reload` in an existing pi session to load changed bindings. New sessions

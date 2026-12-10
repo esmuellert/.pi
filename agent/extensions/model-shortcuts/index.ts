@@ -12,7 +12,7 @@ export interface ModelShortcut {
 
 export const MODEL_SHORTCUTS: readonly ModelShortcut[] = [
 	{ key: "alt+1", provider: "github-copilot", model: "gemini-4-carbon", thinkingLevel: "max" },
-	{ key: "alt+2", provider: "github-copilot", model: "gemini-4-argon", thinkingLevel: "max" },
+	{ key: "alt+2", provider: "github-copilot", model: "gemini-4-neon", thinkingLevel: "max" },
 	{ key: "alt+3", provider: "github-copilot", model: "claude-opus-5.5", thinkingLevel: "max" },
 ];
 

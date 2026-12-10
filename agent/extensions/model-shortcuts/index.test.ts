@@ -34,7 +34,7 @@ function harness(availableModels = MODEL_SHORTCUTS) {
 describe("model shortcuts", () => {
 	const expected = [
 		["alt+1", "github-copilot/gemini-4-carbon"],
-		["alt+2", "github-copilot/gemini-4-argon"],
+		["alt+2", "github-copilot/gemini-4-neon"],
 		["alt+3", "github-copilot/claude-opus-5.5"],
 	] as const;
 
