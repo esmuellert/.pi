@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "0.87.1",
+  "lastChangelogVersion": "1.5.0",
   "theme": "rose-pine",
   "defaultProvider": "github-copilot",
   "defaultModel": "gemini-4-carbon",
@@ -13,5 +13,8 @@
     "github-copilot/gemini-4-carbon:max",
     "github-copilot/gemini-4-argon:max",
     "github-copilot/claude-opus-5.5:max"
-  ]
+  ],
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0"
+  }
 }
