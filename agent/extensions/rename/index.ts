@@ -27,14 +27,26 @@ function settle(ctx: { ui: { notify(message: string, type?: "info" | "warning" |
 	ctx.ui.notify(`Session name: ${pi.getSessionName() ?? name}`);
 }
 
-export default function (pi: ExtensionAPI) {
+export interface RenameExtensionOptions {
+	nameFor?: typeof nameFor;
+}
+
+export default function (pi: ExtensionAPI, options: RenameExtensionOptions = {}) {
+	const resolveName = options.nameFor ?? nameFor;
 	let registry: ModelRegistry | undefined;
 	let branch: Branch | undefined;
 	let context: readonly ContextMessage[] = [];
+	let sessionFile: string | undefined;
+	let autoNamed = false;
+	let autoNaming = false;
 
 	pi.on("session_start", (_event, ctx) => {
 		registry = ctx.modelRegistry;
 		branch = ctx.sessionManager as unknown as Branch;
+		sessionFile = ctx.sessionManager.getSessionFile();
+		context = [];
+		autoNamed = Boolean(pi.getSessionName());
+		autoNaming = false;
 	});
 
 	// Held rather than read on demand: `context` fires as a request is being
@@ -54,11 +66,47 @@ export default function (pi: ExtensionAPI) {
 	const conversation = (): readonly ContextMessage[] =>
 		context.length > 0 ? context : fromBranch(branch);
 
+	// Fallback auto-naming: once an unnamed persisted session finishes its first
+	// turn, name it quietly in the background without ever overwriting a manual name.
+	pi.on("agent_settled", (event, ctx) => {
+		if (event.aborted || autoNamed || autoNaming) return;
+		const currentSessionFile = ctx.sessionManager.getSessionFile();
+		if (!currentSessionFile) return;
+		if (pi.getSessionName()) {
+			autoNamed = true;
+			return;
+		}
+		const messages = conversation();
+		if (messages.length === 0) return;
+
+		autoNaming = true;
+		const activeRegistry = registry;
+		void resolveName(activeRegistry, messages)
+			.then((name) => {
+				if (!name) return;
+				if (sessionFile !== currentSessionFile) return;
+				if (pi.getSessionName()) return;
+				pi.setSessionName(name);
+			})
+			.catch(() => {
+				// Auto-naming is best-effort; /rename remains available manually.
+			})
+			.finally(() => {
+				if (sessionFile === currentSessionFile) {
+					autoNamed = true;
+				}
+				autoNaming = false;
+			});
+	});
+
 	pi.registerCommand("rename", {
 		description: "Name this session, or have a name written for it",
 		async handler(args, ctx) {
 			const given = args.trim();
-			if (given) return settle(ctx, pi, given);
+			if (given) {
+				autoNamed = true;
+				return settle(ctx, pi, given);
+			}
 
 			const messages = conversation();
 			if (messages.length === 0) {
@@ -68,11 +116,12 @@ export default function (pi: ExtensionAPI) {
 
 			ctx.ui.setWorkingMessage("Naming this session");
 			try {
-				const name = await nameFor(registry, messages);
+				const name = await resolveName(registry, messages);
 				if (!name) {
 					ctx.ui.notify("No name came back — /rename <name> to set one", "warning");
 					return;
 				}
+				autoNamed = true;
 				settle(ctx, pi, name);
 			} catch (error) {
 				ctx.ui.notify(`Could not name it: ${error instanceof Error ? error.message : String(error)}`, "error");
