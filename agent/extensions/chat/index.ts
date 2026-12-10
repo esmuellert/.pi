@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -79,13 +80,28 @@ export default function (pi: ExtensionAPI) {
 	const plan = planChatLaunch(process.argv, process.cwd());
 	if (!plan) return;
 
+	mkdirSync(plan.chatDir, { recursive: true });
+	mkdirSync(plan.sessionsDir, { recursive: true });
+
 	const execve = (process as NodeJS.Process & {
 		execve?: (file: string, args: readonly string[], env?: NodeJS.ProcessEnv) => never;
 	}).execve;
-	if (typeof execve !== "function") return;
 
-	mkdirSync(plan.chatDir, { recursive: true });
-	mkdirSync(plan.sessionsDir, { recursive: true });
-	process.chdir(plan.chatDir);
-	execve(process.execPath, [process.execPath, ...plan.args], process.env);
+	if (process.platform !== "win32" && typeof execve === "function") {
+		process.chdir(plan.chatDir);
+		try {
+			execve(process.execPath, [process.execPath, ...plan.args], process.env);
+		} catch {
+			// Fall through to inherited child handoff if execve is unsupported.
+		}
+	}
+
+	// Windows (and platforms without execve): keep the parent alive with
+	// inherited stdio so ConPTY console ownership and keyboard input stay intact.
+	const result = spawnSync(process.execPath, plan.args, {
+		cwd: plan.chatDir,
+		stdio: "inherit",
+		env: process.env,
+	});
+	process.exit(result.status ?? (result.error ? 1 : 0));
 }
