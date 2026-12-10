@@ -3,16 +3,16 @@
   "theme": "rose-pine",
   "defaultProvider": "github-copilot",
   "defaultModel": "gemini-4-carbon",
-  "defaultThinkingLevel": "max",
+  "defaultThinkingLevel": "low",
   "defaultTools": ["+codemode"],
   "packages": [
     "npm:pi-web-access"
   ],
   "tuiMode": "fullscreen",
   "enabledModels": [
-    "github-copilot/gemini-4-carbon:max",
-    "github-copilot/gemini-4-argon:max",
-    "github-copilot/claude-opus-5.5:max"
+    "github-copilot/gemini-4-carbon:low",
+    "github-copilot/gemini-4-neon:low",
+    "github-copilot/claude-opus-5.5:low"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0"
