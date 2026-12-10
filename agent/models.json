@@ -4,6 +4,9 @@
       "modelOverrides": {
         "gemini-4-carbon": {
           "contextWindow": 600000
+        },
+        "gemini-4-neon": {
+          "contextWindow": 600000
         }
       }
     }
