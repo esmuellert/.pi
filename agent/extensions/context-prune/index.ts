@@ -1,5 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type ContextMessageLike, findTurnCutoff, pruneBeforeWatermark } from "./prune.ts";
+import {
+	type ContextMessageLike,
+	type RecentCompactionFiles,
+	collectRecentCompactionFiles,
+	findTurnCutoff,
+	pruneBeforeWatermark,
+	slimCompactionSummary,
+} from "./prune.ts";
 
 // Models without Pi idle cache warming (e.g. Gemini) use a 10-minute idle
 // threshold; models with promptCache (e.g. Claude Opus 5.5, warmed for 30 min)
@@ -67,10 +74,12 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 
 	let watermark = 0;
 	let lastActivityAt: number | undefined;
+	let recentCompactionFiles: RecentCompactionFiles | null = null;
 
 	const syncFromBranch = (branch: readonly any[]) => {
 		watermark = latestWatermark(branch);
 		lastActivityAt = latestBranchTimestamp(branch) ?? now();
+		recentCompactionFiles = collectRecentCompactionFiles(branch);
 	};
 
 	pi.on("session_start", (_event, ctx) => {
@@ -81,13 +90,17 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 		syncFromBranch(ctx.sessionManager.getBranch?.() ?? []);
 	});
 
-	pi.on("session_compact", () => {
+	pi.on("session_compact", (_event, ctx) => {
 		watermark = 0;
 		lastActivityAt = now();
+		recentCompactionFiles = collectRecentCompactionFiles(ctx.sessionManager.getBranch?.() ?? []);
 	});
 
 	pi.on("context", (event, ctx) => {
-		const messages = (event.messages ?? []) as unknown as readonly ContextMessageLike[];
+		const rawMessages = (event.messages ?? []) as unknown as readonly ContextMessageLike[];
+		const slimmed = slimCompactionSummary(rawMessages, recentCompactionFiles);
+		const messages = slimmed.messages;
+
 		const currentNow = now();
 		const hasPromptCache = Boolean((ctx.model as { promptCache?: unknown } | undefined)?.promptCache);
 		const thresholdMs = hasPromptCache ? warmedIdleThresholdMs : idleThresholdMs;
@@ -104,10 +117,14 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 		lastActivityAt = currentNow;
 
 		const effectiveWatermark = Math.min(watermark, safeCutoff);
-		if (effectiveWatermark === 0) return;
+		if (effectiveWatermark === 0) {
+			return slimmed.savedChars > 0 ? { messages: messages as unknown as typeof event.messages } : undefined;
+		}
 
 		const result = pruneBeforeWatermark(messages, effectiveWatermark, minPruneChars);
-		if (result.prunedCount === 0) return;
+		if (result.prunedCount === 0) {
+			return slimmed.savedChars > 0 ? { messages: messages as unknown as typeof event.messages } : undefined;
+		}
 		if (advanced) {
 			const kb = (result.savedChars / 1024).toFixed(1);
 			const noun = result.prunedCount === 1 ? "output" : "outputs";

@@ -166,6 +166,59 @@ describe("context-prune", () => {
 		assert.equal(await app.emit("context", { messages: makeConversation(2) }), undefined);
 	});
 
+	it("slims compactionSummary file lists to recent 3 compactions in LRU order without noise paths", async () => {
+		const toolEntry = (name: "read" | "edit", path: string) => ({
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [{ type: "toolCall", id: `c-${path}`, name, arguments: { path } }],
+			},
+		});
+		const branch = [
+			toolEntry("read", "/repo/ancient-read.ts"),
+			toolEntry("edit", "/repo/ancient-mod.ts"),
+			{ type: "compaction", timestamp: 100 },
+			toolEntry("read", "/repo/c1-read.ts"),
+			{ type: "compaction", timestamp: 200 },
+			toolEntry("edit", "/repo/c2-mod.ts"),
+			{ type: "compaction", timestamp: 300 },
+			toolEntry("read", "/tmp/scratch.txt"),
+			toolEntry("read", "/repo/node_modules/pkg/index.js"),
+			toolEntry("read", "/repo/c3-read.ts"),
+			{ type: "compaction", timestamp: 400 },
+			toolEntry("edit", "/repo/latest-mod.ts"),
+		];
+		const app = harness({ initialBranch: branch, initialTimestamp: 1_000_000 });
+		await app.emit("session_start");
+
+		const summaryMsg: ContextMessageLike = {
+			role: "user",
+			content: [
+				"Summary body",
+				"<read-files>",
+				"/repo/ancient-read.ts",
+				"/repo/c1-read.ts",
+				"/repo/c3-read.ts",
+				"/tmp/scratch.txt",
+				"/repo/node_modules/pkg/index.js",
+				"</read-files>",
+				"<modified-files>",
+				"/repo/ancient-mod.ts",
+				"/repo/c2-mod.ts",
+				"/repo/latest-mod.ts",
+				"</modified-files>",
+			].join("\n"),
+		};
+		const res = await app.emit("context", { messages: [summaryMsg, { role: "user", content: "hi" }] });
+		assert.ok(res?.messages);
+		const text = res.messages[0].content as string;
+		assert.doesNotMatch(text, /ancient-read|ancient-mod|scratch\.txt|node_modules/);
+		assert.match(text, /\/repo\/c3-read\.ts/);
+		assert.match(text, /\/repo\/c2-mod\.ts/);
+		assert.match(text, /\/repo\/latest-mod\.ts/);
+		assert.ok(text.indexOf("/repo/latest-mod.ts") < text.indexOf("/repo/c2-mod.ts"));
+	});
+
 	it("resets the watermark on session_compact", async () => {
 		const app = harness({ idleThresholdMs: 60_000, keepRecentTurns: 2 });
 		await app.emit("session_start");

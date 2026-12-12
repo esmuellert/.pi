@@ -16,6 +16,113 @@ export interface ContextMessageLike {
 	[key: string]: unknown;
 }
 
+export interface RecentCompactionFiles {
+	readFiles: string[];
+	modifiedFiles: string[];
+}
+
+const NOISE_PATH_RE = /(?:^|\/)(?:tmp|private\/tmp|var\/folders|node_modules|\.pnpm)(?:\/|$)/i;
+
+function isNoisePath(filePath: string): boolean {
+	const normalized = filePath.replace(/\\/g, "/");
+	return NOISE_PATH_RE.test(normalized);
+}
+
+/**
+ * Walk `branch` backwards across at most `keepCompactions` compaction boundaries
+ * and collect recently read / modified file paths in LRU order (most recent first),
+ * excluding transient/dependency noise paths.
+ */
+export function collectRecentCompactionFiles(
+	branch: readonly any[],
+	keepCompactions: number = 3,
+): RecentCompactionFiles | null {
+	let compactionsSeen = 0;
+	const readSet = new Set<string>();
+	const modifiedSet = new Set<string>();
+
+	for (let i = branch.length - 1; i >= 0; i -= 1) {
+		const entry = branch[i];
+		if (entry?.type === "compaction") {
+			compactionsSeen += 1;
+			if (compactionsSeen > keepCompactions) break;
+			continue;
+		}
+		if (entry?.type !== "message") continue;
+		const msg = entry.message;
+		if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue;
+		for (let j = msg.content.length - 1; j >= 0; j -= 1) {
+			const part = msg.content[j];
+			if (part?.type !== "toolCall") continue;
+			const filePath = part?.arguments?.path;
+			if (typeof filePath !== "string" || !filePath.trim() || isNoisePath(filePath)) continue;
+			if (part.name === "edit" || part.name === "write") {
+				modifiedSet.add(filePath);
+			} else if (part.name === "read") {
+				readSet.add(filePath);
+			}
+		}
+	}
+
+	if (compactionsSeen === 0) return null;
+
+	const modifiedFiles = [...modifiedSet];
+	const readFiles = [...readSet].filter((p) => !modifiedSet.has(p));
+	return { readFiles, modifiedFiles };
+}
+
+function replaceFileTag(text: string, tag: "read-files" | "modified-files", files: readonly string[]): string {
+	const re = new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`, "g");
+	if (!re.test(text)) return text;
+	const replacement = files.length > 0 ? `<${tag}>\n${files.join("\n")}\n</${tag}>` : "";
+	return text.replace(re, replacement).replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
+/**
+ * Replace the ever-growing `<read-files>` / `<modified-files>` sections in the
+ * leading compaction summary message with the bounded LRU file lists.
+ */
+export function slimCompactionSummary(
+	messages: readonly ContextMessageLike[],
+	recent: RecentCompactionFiles | null,
+): { messages: ContextMessageLike[]; savedChars: number } {
+	if (!recent || messages.length === 0) return { messages: [...messages], savedChars: 0 };
+	const first = messages[0];
+	if (!first || (first.role !== "user" && first.role !== "compactionSummary")) {
+		return { messages: [...messages], savedChars: 0 };
+	}
+
+	const rewriteText = (text: string): { text: string; saved: number } => {
+		if (!text.includes("<read-files>") && !text.includes("<modified-files>")) {
+			return { text, saved: 0 };
+		}
+		let next = replaceFileTag(text, "read-files", recent.readFiles);
+		next = replaceFileTag(next, "modified-files", recent.modifiedFiles);
+		if (next.length >= text.length) return { text, saved: 0 };
+		return { text: next, saved: text.length - next.length };
+	};
+
+	if (typeof first.content === "string") {
+		const { text, saved } = rewriteText(first.content);
+		if (saved === 0) return { messages: [...messages], savedChars: 0 };
+		return { messages: [{ ...first, content: text }, ...messages.slice(1)], savedChars: saved };
+	}
+
+	if (Array.isArray(first.content)) {
+		let savedTotal = 0;
+		const nextParts = first.content.map((part) => {
+			if (part?.type !== "text" || typeof part.text !== "string") return part;
+			const { text, saved } = rewriteText(part.text);
+			savedTotal += saved;
+			return saved > 0 ? { ...part, text } : part;
+		});
+		if (savedTotal === 0) return { messages: [...messages], savedChars: 0 };
+		return { messages: [{ ...first, content: nextParts }, ...messages.slice(1)], savedChars: savedTotal };
+	}
+
+	return { messages: [...messages], savedChars: 0 };
+}
+
 export interface PruneResult {
 	messages: ContextMessageLike[];
 	prunedCount: number;
