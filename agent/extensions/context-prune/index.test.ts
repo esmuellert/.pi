@@ -110,7 +110,7 @@ describe("context-prune", () => {
 		assert.ok(second?.messages);
 		assert.deepEqual(second.messages.slice(0, messages.length), first.messages);
 		assert.equal(app.notices.length, 1);
-		assert.match(app.notices[0], /^Pruned 3 old tool outputs \(/);
+		assert.match(app.notices[0], /^Pruned 3 old tool outputs \(~[\d.]+k? tokens, [\d.]+ KB\)$/);
 	});
 
 	it("uses the longer warmed threshold for models with promptCache", async () => {

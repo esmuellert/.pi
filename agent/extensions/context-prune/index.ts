@@ -17,6 +17,12 @@ export interface ContextPruneOptions {
 	now?: () => number;
 }
 
+function formatApproxTokens(chars: number): string {
+	const tokens = Math.round(chars / 4);
+	if (tokens >= 1000) return `~${(tokens / 1000).toFixed(1)}k tokens`;
+	return `~${tokens} tokens`;
+}
+
 function readEnvIdleMs(): number | undefined {
 	const raw = process.env.PI_CONTEXT_PRUNE_IDLE_MS;
 	if (!raw) return undefined;
@@ -82,7 +88,10 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 		if (advanced) {
 			const kb = (result.savedChars / 1024).toFixed(1);
 			const noun = result.prunedCount === 1 ? "output" : "outputs";
-			ctx.ui?.notify?.(`Pruned ${result.prunedCount} old tool ${noun} (${kb} KB)`, "info");
+			ctx.ui?.notify?.(
+				`Pruned ${result.prunedCount} old tool ${noun} (${formatApproxTokens(result.savedChars)}, ${kb} KB)`,
+				"info",
+			);
 		}
 		return { messages: result.messages as unknown as typeof event.messages };
 	});
