@@ -75,11 +75,13 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 	let watermark = 0;
 	let lastActivityAt: number | undefined;
 	let recentCompactionFiles: RecentCompactionFiles | null = null;
+	let notifiedSlim = false;
 
 	const syncFromBranch = (branch: readonly any[]) => {
 		watermark = latestWatermark(branch);
 		lastActivityAt = latestBranchTimestamp(branch) ?? now();
 		recentCompactionFiles = collectRecentCompactionFiles(branch);
+		notifiedSlim = false;
 	};
 
 	pi.on("session_start", (_event, ctx) => {
@@ -94,12 +96,21 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 		watermark = 0;
 		lastActivityAt = now();
 		recentCompactionFiles = collectRecentCompactionFiles(ctx.sessionManager.getBranch?.() ?? []);
+		notifiedSlim = false;
 	});
 
 	pi.on("context", (event, ctx) => {
 		const rawMessages = (event.messages ?? []) as unknown as readonly ContextMessageLike[];
 		const slimmed = slimCompactionSummary(rawMessages, recentCompactionFiles);
 		const messages = slimmed.messages;
+		if (slimmed.savedChars > 0 && !notifiedSlim) {
+			notifiedSlim = true;
+			const kb = (slimmed.savedChars / 1024).toFixed(1);
+			ctx.ui?.notify?.(
+				`Slimmed compaction file list (${formatApproxTokens(slimmed.savedChars)}, ${kb} KB)`,
+				"info",
+			);
+		}
 
 		const currentNow = now();
 		const hasPromptCache = Boolean((ctx.model as { promptCache?: unknown } | undefined)?.promptCache);

@@ -217,6 +217,11 @@ describe("context-prune", () => {
 		assert.match(text, /\/repo\/c2-mod\.ts/);
 		assert.match(text, /\/repo\/latest-mod\.ts/);
 		assert.ok(text.indexOf("/repo/latest-mod.ts") < text.indexOf("/repo/c2-mod.ts"));
+		assert.equal(app.notices.length, 1);
+		assert.match(app.notices[0], /^Slimmed compaction file list \(~[\d.]+k? tokens, [\d.]+ KB\)$/);
+		// Subsequent turns must not repeat the slimming notice.
+		await app.emit("context", { messages: [summaryMsg, { role: "user", content: "hi again" }] });
+		assert.equal(app.notices.length, 1);
 	});
 
 	it("resets the watermark on session_compact", async () => {
