@@ -25,9 +25,16 @@ function makeConversation(turns: number): ContextMessageLike[] {
 	return messages;
 }
 
-function harness(options: { initialTimestamp?: number; idleThresholdMs?: number; keepRecentTurns?: number } = {}) {
+function harness(options: {
+	initialTimestamp?: number;
+	idleThresholdMs?: number;
+	warmedIdleThresholdMs?: number;
+	keepRecentTurns?: number;
+	hasPromptCache?: boolean;
+} = {}) {
 	const handlers = new Map<string, Array<(event: any, ctx: ExtensionContext) => unknown>>();
 	let clock = options.initialTimestamp ?? 1_000_000;
+	const notices: string[] = [];
 
 	const pi = {
 		on(event: string, handler: (event: any, ctx: ExtensionContext) => unknown) {
@@ -38,6 +45,10 @@ function harness(options: { initialTimestamp?: number; idleThresholdMs?: number;
 	} as unknown as ExtensionAPI;
 
 	const ctx = {
+		model: options.hasPromptCache ? { promptCache: { short: 300 } } : {},
+		ui: {
+			notify: (message: string) => { notices.push(message); },
+		},
 		sessionManager: {
 			getBranch: () => (options.initialTimestamp ? [{ timestamp: options.initialTimestamp }] : []),
 		},
@@ -45,6 +56,7 @@ function harness(options: { initialTimestamp?: number; idleThresholdMs?: number;
 
 	contextPrune(pi, {
 		idleThresholdMs: options.idleThresholdMs ?? 60_000,
+		warmedIdleThresholdMs: options.warmedIdleThresholdMs ?? 300_000,
 		keepRecentTurns: options.keepRecentTurns ?? 2,
 		now: () => clock,
 	});
@@ -57,6 +69,7 @@ function harness(options: { initialTimestamp?: number; idleThresholdMs?: number;
 
 	return {
 		emit,
+		notices,
 		advance: (ms: number) => { clock += ms; },
 	};
 }
@@ -90,12 +103,33 @@ describe("context-prune", () => {
 		assert.match((toolResults[3].content[0] as any).text, /^file-4\n/);
 		assert.match((toolResults[4].content[0] as any).text, /^file-5\n/);
 
-		// Next turn arrives quickly -> watermark stays frozen, prefix stays identical.
+		// Next turn arrives quickly -> watermark stays frozen, prefix stays identical, no duplicate notice.
 		app.advance(5_000);
 		const extended = [...messages, { role: "user", content: "turn 6" }];
 		const second = await app.emit("context", { messages: extended });
 		assert.ok(second?.messages);
 		assert.deepEqual(second.messages.slice(0, messages.length), first.messages);
+		assert.equal(app.notices.length, 1);
+		assert.match(app.notices[0], /^Pruned 3 old tool outputs \(/);
+	});
+
+	it("uses the longer warmed threshold for models with promptCache", async () => {
+		const app = harness({
+			idleThresholdMs: 60_000,
+			warmedIdleThresholdMs: 300_000,
+			keepRecentTurns: 2,
+			hasPromptCache: true,
+		});
+		await app.emit("session_start");
+		const messages = makeConversation(4);
+
+		app.advance(120_000);
+		assert.equal(await app.emit("context", { messages }), undefined);
+		assert.equal(app.notices.length, 0);
+
+		app.advance(310_000);
+		assert.ok(await app.emit("context", { messages }));
+		assert.equal(app.notices.length, 1);
 	});
 
 	it("resets the watermark on session_compact", async () => {

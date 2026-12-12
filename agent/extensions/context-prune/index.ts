@@ -1,14 +1,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type ContextMessageLike, findTurnCutoff, pruneBeforeWatermark } from "./prune.ts";
 
-// Default exceeds Pi's 30-minute idle cache warming window so pruning only
-// advances once the prompt cache has genuinely expired.
-export const DEFAULT_IDLE_THRESHOLD_MS = 35 * 60 * 1000;
+// Models without Pi idle cache warming (e.g. Gemini) use a 10-minute idle
+// threshold; models with promptCache (e.g. Claude Opus 5.5, warmed for 30 min)
+// wait 35 minutes so pruning only advances after the cache has genuinely expired.
+export const DEFAULT_IDLE_THRESHOLD_MS = 10 * 60 * 1000;
+export const DEFAULT_WARMED_IDLE_THRESHOLD_MS = 35 * 60 * 1000;
 export const DEFAULT_KEEP_RECENT_TURNS = 4;
 export const DEFAULT_MIN_PRUNE_CHARS = 1500;
 
 export interface ContextPruneOptions {
 	idleThresholdMs?: number;
+	warmedIdleThresholdMs?: number;
 	keepRecentTurns?: number;
 	minPruneChars?: number;
 	now?: () => number;
@@ -35,7 +38,9 @@ function latestBranchTimestamp(branch: readonly any[]): number | undefined {
 }
 
 export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
-	const idleThresholdMs = options.idleThresholdMs ?? readEnvIdleMs() ?? DEFAULT_IDLE_THRESHOLD_MS;
+	const envIdleMs = readEnvIdleMs();
+	const idleThresholdMs = options.idleThresholdMs ?? envIdleMs ?? DEFAULT_IDLE_THRESHOLD_MS;
+	const warmedIdleThresholdMs = options.warmedIdleThresholdMs ?? envIdleMs ?? DEFAULT_WARMED_IDLE_THRESHOLD_MS;
 	const keepRecentTurns = options.keepRecentTurns ?? DEFAULT_KEEP_RECENT_TURNS;
 	const minPruneChars = options.minPruneChars ?? DEFAULT_MIN_PRUNE_CHARS;
 	const now = options.now ?? Date.now;
@@ -54,13 +59,19 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 		lastActivityAt = now();
 	});
 
-	pi.on("context", (event) => {
+	pi.on("context", (event, ctx) => {
 		const messages = (event.messages ?? []) as unknown as readonly ContextMessageLike[];
 		const currentNow = now();
+		const hasPromptCache = Boolean((ctx.model as { promptCache?: unknown } | undefined)?.promptCache);
+		const thresholdMs = hasPromptCache ? warmedIdleThresholdMs : idleThresholdMs;
 
-		if (lastActivityAt !== undefined && currentNow - lastActivityAt >= idleThresholdMs) {
+		let advanced = false;
+		if (lastActivityAt !== undefined && currentNow - lastActivityAt >= thresholdMs) {
 			const nextCutoff = findTurnCutoff(messages, keepRecentTurns);
-			if (nextCutoff > watermark) watermark = nextCutoff;
+			if (nextCutoff > watermark) {
+				watermark = nextCutoff;
+				advanced = true;
+			}
 		}
 		lastActivityAt = currentNow;
 
@@ -68,6 +79,11 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 
 		const result = pruneBeforeWatermark(messages, watermark, minPruneChars);
 		if (result.prunedCount === 0) return;
+		if (advanced) {
+			const kb = (result.savedChars / 1024).toFixed(1);
+			const noun = result.prunedCount === 1 ? "output" : "outputs";
+			ctx.ui?.notify?.(`Pruned ${result.prunedCount} old tool ${noun} (${kb} KB)`, "info");
+		}
 		return { messages: result.messages as unknown as typeof event.messages };
 	});
 
