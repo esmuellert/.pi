@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import contextPrune from "./index.ts";
+import { type ContextMessageLike } from "./prune.ts";
+
+function bigOutput(label: string): string {
+	return `${label}\n` + "x".repeat(2000);
+}
+
+function makeConversation(turns: number): ContextMessageLike[] {
+	const messages: ContextMessageLike[] = [];
+	for (let i = 1; i <= turns; i += 1) {
+		messages.push({ role: "user", content: `turn ${i}` });
+		messages.push({ role: "assistant", content: [{ type: "text", text: `running ${i}` }] });
+		messages.push({
+			role: "toolResult",
+			toolName: "read",
+			toolCallId: `call-${i}`,
+			content: [{ type: "text", text: bigOutput(`file-${i}`) }],
+		});
+		messages.push({ role: "assistant", content: [{ type: "text", text: `done ${i}` }] });
+	}
+	return messages;
+}
+
+function harness(options: { initialTimestamp?: number; idleThresholdMs?: number; keepRecentTurns?: number } = {}) {
+	const handlers = new Map<string, Array<(event: any, ctx: ExtensionContext) => unknown>>();
+	let clock = options.initialTimestamp ?? 1_000_000;
+
+	const pi = {
+		on(event: string, handler: (event: any, ctx: ExtensionContext) => unknown) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+	} as unknown as ExtensionAPI;
+
+	const ctx = {
+		sessionManager: {
+			getBranch: () => (options.initialTimestamp ? [{ timestamp: options.initialTimestamp }] : []),
+		},
+	} as unknown as ExtensionContext;
+
+	contextPrune(pi, {
+		idleThresholdMs: options.idleThresholdMs ?? 60_000,
+		keepRecentTurns: options.keepRecentTurns ?? 2,
+		now: () => clock,
+	});
+
+	const emit = async (event: string, payload: any = {}) => {
+		let last: any;
+		for (const handler of handlers.get(event) ?? []) last = await handler(payload, ctx);
+		return last;
+	};
+
+	return {
+		emit,
+		advance: (ms: number) => { clock += ms; },
+	};
+}
+
+describe("context-prune", () => {
+	it("does nothing during active turns below the idle threshold", async () => {
+		const app = harness({ idleThresholdMs: 60_000, keepRecentTurns: 2 });
+		await app.emit("session_start");
+		const messages = makeConversation(5);
+		app.advance(10_000);
+
+		const res = await app.emit("context", { messages });
+		assert.equal(res, undefined);
+	});
+
+	it("prunes old large tool results after an idle gap and keeps the watermark frozen on subsequent turns", async () => {
+		const app = harness({ idleThresholdMs: 60_000, keepRecentTurns: 2 });
+		await app.emit("session_start");
+		const messages = makeConversation(5);
+
+		// Idle gap exceeds threshold -> prune turns 1..3, protect turns 4..5.
+		app.advance(120_000);
+		const first = await app.emit("context", { messages });
+		assert.ok(first?.messages);
+		assert.equal(first.messages.length, messages.length);
+
+		const toolResults = first.messages.filter((m: ContextMessageLike) => m.role === "toolResult");
+		assert.match((toolResults[0].content[0] as any).text, /^\[pruned old read output:/);
+		assert.match((toolResults[2].content[0] as any).text, /^\[pruned old read output:/);
+		// Recent 2 turns remain intact.
+		assert.match((toolResults[3].content[0] as any).text, /^file-4\n/);
+		assert.match((toolResults[4].content[0] as any).text, /^file-5\n/);
+
+		// Next turn arrives quickly -> watermark stays frozen, prefix stays identical.
+		app.advance(5_000);
+		const extended = [...messages, { role: "user", content: "turn 6" }];
+		const second = await app.emit("context", { messages: extended });
+		assert.ok(second?.messages);
+		assert.deepEqual(second.messages.slice(0, messages.length), first.messages);
+	});
+
+	it("resets the watermark on session_compact", async () => {
+		const app = harness({ idleThresholdMs: 60_000, keepRecentTurns: 2 });
+		await app.emit("session_start");
+		const messages = makeConversation(4);
+
+		app.advance(120_000);
+		assert.ok(await app.emit("context", { messages }));
+
+		await app.emit("session_compact");
+		app.advance(5_000);
+		assert.equal(await app.emit("context", { messages }), undefined);
+	});
+});

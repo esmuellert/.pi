@@ -19,6 +19,7 @@ packages:
   - "frame-budget"
   - "model-shortcuts"
   - "compaction-effort"
+  - "context-prune"
   - "auto-upgrade"
 
 # Single source of truth for tooling versions. Packages reference "catalog:".

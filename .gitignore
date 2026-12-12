@@ -59,6 +59,7 @@
 !/agent/extensions/frame-budget/
 !/agent/extensions/model-shortcuts/
 !/agent/extensions/compaction-effort/
+!/agent/extensions/context-prune/
 !/agent/extensions/wheel/
 !/agent/extensions/behind/
 !/agent/extensions/moshi-push/
