@@ -12,6 +12,7 @@ export interface ContextMessageLike {
 	toolName?: string;
 	toolCallId?: string;
 	content?: string | ContentPart[];
+	summary?: string;
 	timestamp?: number;
 	[key: string]: unknown;
 }
@@ -101,6 +102,12 @@ export function slimCompactionSummary(
 		if (next.length >= text.length) return { text, saved: 0 };
 		return { text: next, saved: text.length - next.length };
 	};
+
+	if (typeof first.summary === "string") {
+		const { text, saved } = rewriteText(first.summary);
+		if (saved === 0) return { messages: [...messages], savedChars: 0 };
+		return { messages: [{ ...first, summary: text }, ...messages.slice(1)], savedChars: saved };
+	}
 
 	if (typeof first.content === "string") {
 		const { text, saved } = rewriteText(first.content);

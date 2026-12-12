@@ -192,8 +192,8 @@ describe("context-prune", () => {
 		await app.emit("session_start");
 
 		const summaryMsg: ContextMessageLike = {
-			role: "user",
-			content: [
+			role: "compactionSummary",
+			summary: [
 				"Summary body",
 				"<read-files>",
 				"/repo/ancient-read.ts",
@@ -211,7 +211,7 @@ describe("context-prune", () => {
 		};
 		const res = await app.emit("context", { messages: [summaryMsg, { role: "user", content: "hi" }] });
 		assert.ok(res?.messages);
-		const text = res.messages[0].content as string;
+		const text = res.messages[0].summary as string;
 		assert.doesNotMatch(text, /ancient-read|ancient-mod|scratch\.txt|node_modules/);
 		assert.match(text, /\/repo\/c3-read\.ts/);
 		assert.match(text, /\/repo\/c2-mod\.ts/);
