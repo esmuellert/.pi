@@ -13,7 +13,10 @@ function makeConversation(turns: number): ContextMessageLike[] {
 	const messages: ContextMessageLike[] = [];
 	for (let i = 1; i <= turns; i += 1) {
 		messages.push({ role: "user", content: `turn ${i}` });
-		messages.push({ role: "assistant", content: [{ type: "text", text: `running ${i}` }] });
+		messages.push({
+			role: "assistant",
+			content: [{ type: "toolCall", id: `call-${i}`, name: "read", arguments: { path: `src/file-${i}.ts` } }],
+		});
 		messages.push({
 			role: "toolResult",
 			toolName: "read",
@@ -27,6 +30,7 @@ function makeConversation(turns: number): ContextMessageLike[] {
 
 function harness(options: {
 	initialTimestamp?: number;
+	initialBranch?: any[];
 	idleThresholdMs?: number;
 	warmedIdleThresholdMs?: number;
 	keepRecentTurns?: number;
@@ -35,12 +39,18 @@ function harness(options: {
 	const handlers = new Map<string, Array<(event: any, ctx: ExtensionContext) => unknown>>();
 	let clock = options.initialTimestamp ?? 1_000_000;
 	const notices: string[] = [];
+	let branch: any[] = options.initialBranch
+		? [...options.initialBranch]
+		: (options.initialTimestamp ? [{ timestamp: options.initialTimestamp }] : []);
 
 	const pi = {
 		on(event: string, handler: (event: any, ctx: ExtensionContext) => unknown) {
 			const list = handlers.get(event) ?? [];
 			list.push(handler);
 			handlers.set(event, list);
+		},
+		appendEntry(customType: string, data: unknown) {
+			branch.push({ type: "custom", customType, data, timestamp: clock });
 		},
 	} as unknown as ExtensionAPI;
 
@@ -50,7 +60,7 @@ function harness(options: {
 			notify: (message: string) => { notices.push(message); },
 		},
 		sessionManager: {
-			getBranch: () => (options.initialTimestamp ? [{ timestamp: options.initialTimestamp }] : []),
+			getBranch: () => branch,
 		},
 	} as unknown as ExtensionContext;
 
@@ -70,6 +80,7 @@ function harness(options: {
 	return {
 		emit,
 		notices,
+		setBranch: (next: any[]) => { branch = [...next]; },
 		advance: (ms: number) => { clock += ms; },
 	};
 }
@@ -97,8 +108,8 @@ describe("context-prune", () => {
 		assert.equal(first.messages.length, messages.length);
 
 		const toolResults = first.messages.filter((m: ContextMessageLike) => m.role === "toolResult");
-		assert.match((toolResults[0].content[0] as any).text, /^\[pruned old read output:/);
-		assert.match((toolResults[2].content[0] as any).text, /^\[pruned old read output:/);
+		assert.match((toolResults[0].content[0] as any).text, /^\[pruned old read output \(src\/file-1\.ts\):/);
+		assert.match((toolResults[2].content[0] as any).text, /^\[pruned old read output \(src\/file-3\.ts\):/);
 		// Recent 2 turns remain intact.
 		assert.match((toolResults[3].content[0] as any).text, /^file-4\n/);
 		assert.match((toolResults[4].content[0] as any).text, /^file-5\n/);
@@ -130,6 +141,29 @@ describe("context-prune", () => {
 		app.advance(310_000);
 		assert.ok(await app.emit("context", { messages }));
 		assert.equal(app.notices.length, 1);
+	});
+
+	it("restores persisted watermark across /reload and recalibrates on /tree", async () => {
+		const app = harness({ idleThresholdMs: 60_000, keepRecentTurns: 2 });
+		await app.emit("session_start");
+		const messages = makeConversation(5);
+
+		// Trigger pruning and persist watermark into the branch.
+		app.advance(120_000);
+		const first = await app.emit("context", { messages });
+		assert.ok(first?.messages);
+
+		// Simulate /reload right away (< idleThresholdMs): watermark must survive.
+		app.advance(2_000);
+		await app.emit("session_start");
+		const afterReload = await app.emit("context", { messages });
+		assert.deepEqual(afterReload?.messages, first.messages);
+
+		// Simulate /tree jumping back to an earlier 2-turn branch without prune entry.
+		app.setBranch([{ timestamp: 1_122_000 }]);
+		await app.emit("session_tree");
+		app.advance(2_000);
+		assert.equal(await app.emit("context", { messages: makeConversation(2) }), undefined);
 	});
 
 	it("resets the watermark on session_compact", async () => {

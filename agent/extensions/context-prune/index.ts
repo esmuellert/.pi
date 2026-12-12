@@ -30,6 +30,20 @@ function readEnvIdleMs(): number | undefined {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
+export const ENTRY_TYPE = "context-prune-state";
+
+function latestWatermark(branch: readonly any[]): number {
+	for (let i = branch.length - 1; i >= 0; i -= 1) {
+		const entry = branch[i];
+		if (entry?.type === "compaction") return 0;
+		if (entry?.type === "custom" && entry?.customType === ENTRY_TYPE) {
+			const w = entry?.data?.watermark;
+			if (typeof w === "number" && Number.isInteger(w) && w >= 0) return w;
+		}
+	}
+	return 0;
+}
+
 function latestBranchTimestamp(branch: readonly any[]): number | undefined {
 	for (let i = branch.length - 1; i >= 0; i -= 1) {
 		const entry = branch[i];
@@ -54,10 +68,17 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 	let watermark = 0;
 	let lastActivityAt: number | undefined;
 
-	pi.on("session_start", (_event, ctx) => {
-		watermark = 0;
-		const branch = ctx.sessionManager.getBranch?.() ?? [];
+	const syncFromBranch = (branch: readonly any[]) => {
+		watermark = latestWatermark(branch);
 		lastActivityAt = latestBranchTimestamp(branch) ?? now();
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		syncFromBranch(ctx.sessionManager.getBranch?.() ?? []);
+	});
+
+	pi.on("session_tree", (_event, ctx) => {
+		syncFromBranch(ctx.sessionManager.getBranch?.() ?? []);
 	});
 
 	pi.on("session_compact", () => {
@@ -70,20 +91,22 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 		const currentNow = now();
 		const hasPromptCache = Boolean((ctx.model as { promptCache?: unknown } | undefined)?.promptCache);
 		const thresholdMs = hasPromptCache ? warmedIdleThresholdMs : idleThresholdMs;
+		const safeCutoff = findTurnCutoff(messages, keepRecentTurns);
 
 		let advanced = false;
 		if (lastActivityAt !== undefined && currentNow - lastActivityAt >= thresholdMs) {
-			const nextCutoff = findTurnCutoff(messages, keepRecentTurns);
-			if (nextCutoff > watermark) {
-				watermark = nextCutoff;
+			if (safeCutoff > watermark) {
+				watermark = safeCutoff;
 				advanced = true;
+				pi.appendEntry?.(ENTRY_TYPE, { watermark });
 			}
 		}
 		lastActivityAt = currentNow;
 
-		if (watermark === 0) return;
+		const effectiveWatermark = Math.min(watermark, safeCutoff);
+		if (effectiveWatermark === 0) return;
 
-		const result = pruneBeforeWatermark(messages, watermark, minPruneChars);
+		const result = pruneBeforeWatermark(messages, effectiveWatermark, minPruneChars);
 		if (result.prunedCount === 0) return;
 		if (advanced) {
 			const kb = (result.savedChars / 1024).toFixed(1);

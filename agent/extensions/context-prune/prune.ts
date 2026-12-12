@@ -1,12 +1,16 @@
 export interface ContentPart {
 	type: string;
 	text?: string;
+	id?: string;
+	name?: string;
+	arguments?: Record<string, unknown>;
 	[key: string]: unknown;
 }
 
 export interface ContextMessageLike {
 	role?: string;
 	toolName?: string;
+	toolCallId?: string;
 	content?: string | ContentPart[];
 	timestamp?: number;
 	[key: string]: unknown;
@@ -50,10 +54,40 @@ function measureText(content: string | ContentPart[] | undefined): { chars: numb
 	return { chars, lines };
 }
 
-function placeholder(toolName: string | undefined, lines: number, chars: number): string {
+function summarizeToolArgs(args: Record<string, unknown> | undefined): string | undefined {
+	if (!args || typeof args !== "object") return undefined;
+	const candidate =
+		(typeof args.path === "string" && args.path) ||
+		(typeof args.command === "string" && args.command) ||
+		(typeof args.pattern === "string" && args.pattern) ||
+		(typeof args.url === "string" && args.url) ||
+		(typeof args.query === "string" && args.query) ||
+		undefined;
+	if (!candidate) return undefined;
+	const oneLine = candidate.replace(/\s+/g, " ").trim();
+	if (!oneLine) return undefined;
+	return oneLine.length > 60 ? `${oneLine.slice(0, 57)}...` : oneLine;
+}
+
+function collectToolSummaries(messages: readonly ContextMessageLike[], limit: number): Map<string, string> {
+	const map = new Map<string, string>();
+	for (let i = 0; i < limit; i += 1) {
+		const msg = messages[i];
+		if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue;
+		for (const part of msg.content) {
+			if (part?.type !== "toolCall" || typeof part.id !== "string") continue;
+			const summary = summarizeToolArgs(part.arguments);
+			if (summary) map.set(part.id, summary);
+		}
+	}
+	return map;
+}
+
+function placeholder(toolName: string | undefined, target: string | undefined, lines: number, chars: number): string {
 	const name = toolName || "tool";
 	const kb = (chars / 1024).toFixed(1);
-	return `[pruned old ${name} output: ${lines} lines, ${kb} KB — re-run tool if needed]`;
+	const detail = target ? ` (${target})` : "";
+	return `[pruned old ${name} output${detail}: ${lines} lines, ${kb} KB — re-run tool if needed]`;
 }
 
 /**
@@ -69,6 +103,7 @@ export function pruneBeforeWatermark(
 	const limit = Math.min(Math.max(0, watermark), messages.length);
 	if (limit === 0) return { messages: [...messages], prunedCount: 0, savedChars: 0 };
 
+	const targets = collectToolSummaries(messages, limit);
 	let prunedCount = 0;
 	let savedChars = 0;
 	const out = messages.map((msg, index) => {
@@ -76,7 +111,8 @@ export function pruneBeforeWatermark(
 		const { chars, lines } = measureText(msg.content);
 		if (chars < minPruneChars) return msg;
 
-		const note = placeholder(msg.toolName, lines, chars);
+		const target = typeof msg.toolCallId === "string" ? targets.get(msg.toolCallId) : undefined;
+		const note = placeholder(msg.toolName, target, lines, chars);
 		prunedCount += 1;
 		savedChars += Math.max(0, chars - note.length);
 
