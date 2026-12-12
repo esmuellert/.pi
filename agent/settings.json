@@ -5,6 +5,9 @@
   "defaultModel": "gemini-4-carbon",
   "defaultThinkingLevel": "low",
   "defaultTools": ["+codemode"],
+  "codemode": {
+    "mode": "only"
+  },
   "packages": [
     "npm:pi-web-access"
   ],
