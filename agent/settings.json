@@ -9,6 +9,9 @@
     "npm:pi-web-access"
   ],
   "tuiMode": "fullscreen",
+  "compaction": {
+    "keepRecentTokens": 40000
+  },
   "enabledModels": [
     "github-copilot/gemini-4-carbon:low",
     "github-copilot/gemini-4-neon:low",
