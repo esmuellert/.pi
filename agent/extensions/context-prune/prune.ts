@@ -1,21 +1,6 @@
-export interface ContentPart {
-	type: string;
-	text?: string;
-	id?: string;
-	name?: string;
-	arguments?: Record<string, unknown>;
-	[key: string]: unknown;
-}
+import type { ContextEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 
-export interface ContextMessageLike {
-	role?: string;
-	toolName?: string;
-	toolCallId?: string;
-	content?: string | ContentPart[];
-	summary?: string;
-	timestamp?: number;
-	[key: string]: unknown;
-}
+export type ContextMessage = ContextEvent["messages"][number];
 
 export interface RecentCompactionFiles {
 	readFiles: string[];
@@ -33,7 +18,7 @@ function isNoisePath(filePath: string): boolean {
 
 /** Collect LRU read/modified file paths across the latest `keepCompactions` compactions. */
 export function collectRecentCompactionFiles(
-	branch: readonly any[],
+	branch: readonly SessionEntry[],
 	keepCompactions: number = 3,
 ): RecentCompactionFiles | null {
 	let compactionsSeen = 0;
@@ -42,15 +27,16 @@ export function collectRecentCompactionFiles(
 
 	for (let i = branch.length - 1; i >= 0; i -= 1) {
 		const entry = branch[i];
-		if (entry?.type === "compaction") {
+		if (entry.type === "compaction") {
 			if (++compactionsSeen > keepCompactions) break;
 			continue;
 		}
-		const content = entry?.type === "message" && entry.message?.role === "assistant" ? entry.message.content : null;
-		if (!Array.isArray(content)) continue;
+		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+		const content = entry.message.content;
 		for (let j = content.length - 1; j >= 0; j -= 1) {
 			const part = content[j];
-			const filePath = part?.type === "toolCall" ? part.arguments?.path : undefined;
+			if (part.type !== "toolCall") continue;
+			const filePath = part.arguments.path;
 			if (typeof filePath !== "string" || !filePath.trim() || isNoisePath(filePath)) continue;
 			if (part.name === "edit" || part.name === "write") modifiedSet.add(filePath);
 			else if (part.name === "read") readSet.add(filePath);
@@ -74,13 +60,11 @@ function replaceFileTag(text: string, tag: "read-files" | "modified-files", file
 
 /** Rewrite `<read-files>` / `<modified-files>` on the leading `compactionSummary` message. */
 export function slimCompactionSummary(
-	messages: readonly ContextMessageLike[],
+	messages: readonly ContextMessage[],
 	recent: RecentCompactionFiles | null,
-): { messages: ContextMessageLike[]; savedChars: number } {
+): { messages: ContextMessage[]; savedChars: number } {
 	const first = recent && messages[0];
-	if (!first || first.role !== "compactionSummary" || typeof first.summary !== "string") {
-		return { messages: [...messages], savedChars: 0 };
-	}
+	if (!first || first.role !== "compactionSummary") return { messages: [...messages], savedChars: 0 };
 	const next = replaceFileTag(replaceFileTag(first.summary, "read-files", recent.readFiles), "modified-files", recent.modifiedFiles);
 	if (next.length >= first.summary.length) return { messages: [...messages], savedChars: 0 };
 	return {
@@ -89,15 +73,11 @@ export function slimCompactionSummary(
 	};
 }
 
-function measureText(content: string | ContentPart[] | undefined): { chars: number; lines: number } {
-	if (typeof content === "string") {
-		return { chars: content.length, lines: content.length === 0 ? 0 : content.split("\n").length };
-	}
-	if (!Array.isArray(content)) return { chars: 0, lines: 0 };
+function measureToolResult(msg: Extract<ContextMessage, { role: "toolResult" }>): { chars: number; lines: number } {
 	let chars = 0;
 	let lines = 0;
-	for (const part of content) {
-		if (part?.type === "text" && typeof part.text === "string") {
+	for (const part of msg.content) {
+		if (part.type === "text") {
 			chars += part.text.length;
 			lines += part.text.length === 0 ? 0 : part.text.split("\n").length;
 		}
@@ -105,14 +85,14 @@ function measureText(content: string | ContentPart[] | undefined): { chars: numb
 	return { chars, lines };
 }
 
-function collectToolSummaries(messages: readonly ContextMessageLike[]): Map<string, string> {
+function collectToolSummaries(messages: readonly ContextMessage[]): Map<string, string> {
 	const map = new Map<string, string>();
 	for (const msg of messages) {
-		if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue;
+		if (msg.role !== "assistant") continue;
 		for (const part of msg.content) {
-			if (part?.type !== "toolCall" || typeof part.id !== "string") continue;
+			if (part.type !== "toolCall") continue;
 			const a = part.arguments;
-			const raw = a && (a.path ?? a.command ?? a.pattern ?? a.url ?? a.query);
+			const raw = a.path ?? a.command ?? a.pattern ?? a.url ?? a.query;
 			if (typeof raw !== "string") continue;
 			const oneLine = raw.split(/\s+/).join(" ").trim();
 			if (oneLine) map.set(part.id, oneLine.length > 60 ? `${oneLine.slice(0, 57)}...` : oneLine);
@@ -121,29 +101,27 @@ function collectToolSummaries(messages: readonly ContextMessageLike[]): Map<stri
 	return map;
 }
 
-function placeholder(toolName: string | undefined, target: string | undefined, lines: number, chars: number): string {
+function placeholder(toolName: string, target: string | undefined, lines: number, chars: number): string {
 	const detail = target ? ` (${target})` : "";
-	return `[pruned old ${toolName || "tool"} output${detail}: ${lines} lines, ${(chars / 1024).toFixed(1)} KB — re-run tool if needed]`;
+	return `[pruned old ${toolName} output${detail}: ${lines} lines, ${(chars / 1024).toFixed(1)} KB — re-run tool if needed]`;
 }
 
-export function latestAssistantTimestamp(messages: readonly ContextMessageLike[]): number | undefined {
+export function latestAssistantTimestamp(messages: readonly ContextMessage[]): number | undefined {
 	for (let i = messages.length - 1; i >= 0; i -= 1) {
 		const msg = messages[i];
-		if (msg?.role !== "assistant") continue;
-		const ts = typeof msg.timestamp === "string" ? Date.parse(msg.timestamp) : msg.timestamp;
-		if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+		if (msg.role === "assistant") return msg.timestamp;
 	}
 	return undefined;
 }
 
 export function selectNewPrunableToolIds(
-	messages: readonly ContextMessageLike[],
+	messages: readonly ContextMessage[],
 	prunedIds: ReadonlySet<string>,
 	keepRecentToolResults: number,
 	minPruneChars: number,
 ): { newIds: string[]; savedChars: number } {
 	const eligible = messages.filter(
-		(m) => m?.role === "toolResult" && typeof m.toolCallId === "string" && m.toolCallId && !(m.toolName && SKIP_TOOLS.has(m.toolName)),
+		(m): m is Extract<ContextMessage, { role: "toolResult" }> => m.role === "toolResult" && !SKIP_TOOLS.has(m.toolName),
 	);
 	const cutoff = Math.max(0, eligible.length - Math.max(0, keepRecentToolResults));
 	if (cutoff === 0) return { newIds: [], savedChars: 0 };
@@ -153,33 +131,28 @@ export function selectNewPrunableToolIds(
 	let savedChars = 0;
 	for (let i = 0; i < cutoff; i += 1) {
 		const msg = eligible[i];
-		const id = msg.toolCallId as string;
-		if (prunedIds.has(id)) continue;
-		const { chars, lines } = measureText(msg.content);
+		if (prunedIds.has(msg.toolCallId)) continue;
+		const { chars, lines } = measureToolResult(msg);
 		if (chars < minPruneChars) continue;
-		newIds.push(id);
-		savedChars += Math.max(0, chars - placeholder(msg.toolName, targets.get(id), lines, chars).length);
+		newIds.push(msg.toolCallId);
+		savedChars += Math.max(0, chars - placeholder(msg.toolName, targets.get(msg.toolCallId), lines, chars).length);
 	}
 	return { newIds, savedChars };
 }
 
 export function applyPrunedToolIds(
-	messages: readonly ContextMessageLike[],
+	messages: readonly ContextMessage[],
 	prunedIds: ReadonlySet<string>,
-): { messages: ContextMessageLike[]; appliedCount: number } {
+): { messages: ContextMessage[]; appliedCount: number } {
 	if (prunedIds.size === 0) return { messages: [...messages], appliedCount: 0 };
 	const targets = collectToolSummaries(messages);
 	let appliedCount = 0;
-	const messagesOut = messages.map((msg) => {
-		if (msg?.role !== "toolResult" || typeof msg.toolCallId !== "string" || !prunedIds.has(msg.toolCallId)) return msg;
-		const { chars, lines } = measureText(msg.content);
+	const messagesOut = messages.map((msg): ContextMessage => {
+		if (msg.role !== "toolResult" || !prunedIds.has(msg.toolCallId)) return msg;
+		const { chars, lines } = measureToolResult(msg);
 		const note = placeholder(msg.toolName, targets.get(msg.toolCallId), lines, chars);
 		appliedCount += 1;
-		if (typeof msg.content === "string") return { ...msg, content: note };
-		if (Array.isArray(msg.content)) {
-			return { ...msg, content: [{ type: "text", text: note }, ...msg.content.filter((p) => p?.type !== "text")] };
-		}
-		return msg;
+		return { ...msg, content: [{ type: "text", text: note }, ...msg.content.filter((p) => p.type !== "text")] };
 	});
 	return { messages: messagesOut, appliedCount };
 }

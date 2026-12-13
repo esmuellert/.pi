@@ -3,32 +3,34 @@ import { describe, it } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import contextPrune from "./index.ts";
-import { type ContextMessageLike } from "./prune.ts";
+import { type ContextMessage } from "./prune.ts";
 
 function bigOutput(label: string): string {
 	return `${label}\n` + "x".repeat(2000);
 }
 
-function makeTurn(index: number, timestamp: number, toolName: string = "read"): ContextMessageLike[] {
+function makeTurn(index: number, timestamp: number, toolName: string = "read"): ContextMessage[] {
 	return [
-		{ role: "user", content: `turn ${index}`, timestamp: timestamp - 500 },
+		{ role: "user", content: `turn ${index}`, timestamp: timestamp - 500 } as unknown as ContextMessage,
 		{
 			role: "assistant",
 			timestamp,
 			content: [{ type: "toolCall", id: `call-${index}`, name: toolName, arguments: { path: `src/file-${index}.ts` } }],
-		},
+		} as unknown as ContextMessage,
 		{
 			role: "toolResult",
 			toolName,
 			toolCallId: `call-${index}`,
 			content: [{ type: "text", text: bigOutput(`file-${index}`) }],
-		},
-		{ role: "assistant", timestamp: timestamp + 100, content: [{ type: "text", text: `done ${index}` }] },
+			isError: false,
+			timestamp: timestamp + 50,
+		} as unknown as ContextMessage,
+		{ role: "assistant", timestamp: timestamp + 100, content: [{ type: "text", text: `done ${index}` }] } as unknown as ContextMessage,
 	];
 }
 
-function makeConversation(turns: number, baseTs: number = 1_000_000): ContextMessageLike[] {
-	const messages: ContextMessageLike[] = [];
+function makeConversation(turns: number, baseTs: number = 1_000_000): ContextMessage[] {
+	const messages: ContextMessage[] = [];
 	for (let i = 1; i <= turns; i += 1) {
 		messages.push(...makeTurn(i, baseTs + i * 1_000));
 	}
@@ -113,7 +115,7 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		assert.equal(app.notices.length, 1);
 		assert.match(app.notices[0], /^Pruned 3 old tool outputs \(~[\d.]+k? tokens, [\d.]+ KB\)$/);
 
-		const toolResults1 = first.messages.filter((m: ContextMessageLike) => m.role === "toolResult");
+		const toolResults1 = first.messages.filter((m: ContextMessage) => m.role === "toolResult");
 		assert.match((toolResults1[0].content[0] as any).text, /^\[pruned old read output \(src\/file-1\.ts\):/);
 		assert.match((toolResults1[2].content[0] as any).text, /^\[pruned old read output \(src\/file-3\.ts\):/);
 		assert.match((toolResults1[3].content[0] as any).text, /^file-4\n/);
@@ -139,8 +141,8 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		const branchLenBefore = app.getBranch().length;
 		const withChatOnly = [
 			...withTurn6,
-			{ role: "user", content: "just chatting", timestamp: 1_260_000 },
-			{ role: "assistant", timestamp: 1_261_000, content: [{ type: "text", text: "reply" }] },
+			{ role: "user", content: "just chatting", timestamp: 1_260_000 } as unknown as ContextMessage,
+			{ role: "assistant", timestamp: 1_261_000, content: [{ type: "text", text: "reply" }] } as unknown as ContextMessage,
 		];
 		app.setNow(1_400_000);
 		await app.emit("context", { messages: withChatOnly });
@@ -162,7 +164,7 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		// call-1 (edit) is skipped; call-2 (read) is pruned; call-3 (read) is kept recent.
 		assert.equal(app.notices.length, 1);
 		assert.match(app.notices[0], /^Pruned 1 old tool output /);
-		const toolResults = res.messages.filter((m: ContextMessageLike) => m.role === "toolResult");
+		const toolResults = res.messages.filter((m: ContextMessage) => m.role === "toolResult");
 		assert.match((toolResults[0].content[0] as any).text, /^file-1\n/);
 		assert.match((toolResults[1].content[0] as any).text, /^\[pruned old read output/);
 		assert.match((toolResults[2].content[0] as any).text, /^file-3\n/);
@@ -179,7 +181,7 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		// Immediate /reload (< threshold) restores call-1 & call-2 from branch custom entry.
 		const messagesAfterReply = [
 			...messages,
-			{ role: "assistant", timestamp: 1_100_500, content: [{ type: "text", text: "ok" }] },
+			{ role: "assistant", timestamp: 1_100_500, content: [{ type: "text", text: "ok" }] } as unknown as ContextMessage,
 		];
 		app.setNow(1_102_000);
 		await app.emit("session_start");
@@ -232,7 +234,9 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		const app = harness({ initialBranch: branch, idleThresholdMs: 60_000, initialNow: 1_010_000 });
 		await app.emit("session_start");
 
-		const summaryMsg: ContextMessageLike = {
+		const summaryMsg = {
+			tokensBefore: 10000,
+			timestamp: 999_000,
 			role: "compactionSummary",
 			summary: [
 				"Summary body",
@@ -251,13 +255,13 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 				"/repo/latest-mod.ts",
 				"</modified-files>",
 			].join("\n"),
-		};
-		const msgs: ContextMessageLike[] = [
+		} as ContextMessage;
+		const msgs = [
 			summaryMsg,
 			{ role: "user", content: "hi", timestamp: 1_000_000 },
 			{ role: "assistant", timestamp: 1_001_000, content: [{ type: "text", text: "hello" }] },
 			{ role: "user", content: "next", timestamp: 1_005_000 },
-		];
+		] as unknown as ContextMessage[];
 
 		// Active turn (< 60s) -> does NOT touch compactionSummary so hot cache stays intact.
 		assert.equal(await app.emit("context", { messages: msgs }), undefined);
@@ -274,9 +278,9 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		assert.match(app.notices[0], /^Slimmed compaction file list /);
 
 		// Immediate /reload (< 60s) -> restores slimFiles from branch and keeps prefix identical without re-notifying.
-		const afterIdleReply: ContextMessageLike[] = [
+		const afterIdleReply: ContextMessage[] = [
 			...msgs,
-			{ role: "assistant", timestamp: 1_100_500, content: [{ type: "text", text: "ok" }] },
+			{ role: "assistant", timestamp: 1_100_500, content: [{ type: "text", text: "ok" }] } as unknown as ContextMessage,
 		];
 		app.setNow(1_102_000);
 		await app.emit("session_start");
