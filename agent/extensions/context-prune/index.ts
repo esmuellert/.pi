@@ -100,10 +100,10 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 					...(newlySlimmedFiles ? { slimFiles: newlySlimmedFiles } : {}),
 				});
 			}
-			if (newlySlimmedChars > 0) {
+			if (ctx.hasUI && newlySlimmedChars > 0) {
 				ctx.ui.notify(`Slimmed compaction file list (${formatSavings(newlySlimmedChars)})`, "info");
 			}
-			if (delta.newIds.length > 0) {
+			if (ctx.hasUI && delta.newIds.length > 0) {
 				const noun = delta.newIds.length === 1 ? "output" : "outputs";
 				ctx.ui.notify(`Pruned ${delta.newIds.length} old tool ${noun} (${formatSavings(delta.savedChars)})`, "info");
 			}

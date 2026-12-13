@@ -31,15 +31,22 @@ export function collectRecentCompactionFiles(
 			if (++compactionsSeen > keepCompactions) break;
 			continue;
 		}
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const content = entry.message.content;
-		for (let j = content.length - 1; j >= 0; j -= 1) {
-			const part = content[j];
-			if (part.type !== "toolCall") continue;
-			const filePath = part.arguments.path;
-			if (typeof filePath !== "string" || !filePath.trim() || isNoisePath(filePath)) continue;
-			if (part.name === "edit" || part.name === "write") modifiedSet.add(filePath);
-			else if (part.name === "read") readSet.add(filePath);
+		if (entry.type !== "message") continue;
+		const recordOp = (name: string, args: Record<string, unknown> | undefined) => {
+			const filePath = args?.path;
+			if (typeof filePath !== "string" || !filePath.trim() || isNoisePath(filePath)) return;
+			if (name === "edit" || name === "write") modifiedSet.add(filePath);
+			else if (name === "read") readSet.add(filePath);
+		};
+		if (entry.message.role === "toolResult" && entry.message.nestedCalls) {
+			const calls = entry.message.nestedCalls.calls;
+			for (let j = calls.length - 1; j >= 0; j -= 1) recordOp(calls[j].name, calls[j].arguments);
+		} else if (entry.message.role === "assistant") {
+			const content = entry.message.content;
+			for (let j = content.length - 1; j >= 0; j -= 1) {
+				const part = content[j];
+				if (part.type === "toolCall") recordOp(part.name, part.arguments);
+			}
 		}
 	}
 

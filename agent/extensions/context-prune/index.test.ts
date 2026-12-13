@@ -62,6 +62,7 @@ function harness(options: {
 	} as unknown as ExtensionAPI;
 
 	const ctx = {
+		hasUI: true,
 		model: options.hasPromptCache ? { promptCache: { short: 300 } } : {},
 		ui: {
 			notify: (message: string) => { notices.push(message); },
@@ -230,6 +231,21 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 			toolEntry("read", "/repo/c3-read.ts"),
 			{ type: "compaction", timestamp: 400 },
 			toolEntry("edit", "/repo/latest-mod.ts"),
+			{
+				type: "message",
+				message: {
+					role: "toolResult",
+					toolCallId: "cm-1",
+					toolName: "codemode",
+					content: [{ type: "text", text: "ok" }],
+					nestedCalls: {
+						calls: [{ id: "cm-1/0", name: "edit", arguments: { path: "/repo/codemode-mod.ts" }, status: "ok" }],
+						complete: true,
+					},
+					isError: false,
+					timestamp: 500,
+				},
+			},
 		];
 		const app = harness({ initialBranch: branch, idleThresholdMs: 60_000, initialNow: 1_010_000 });
 		await app.emit("session_start");
@@ -274,6 +290,7 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		const text = res.messages[0].summary as string;
 		assert.doesNotMatch(text, /ancient-read|scratch\.txt/);
 		assert.match(text, /\/repo\/c3-read\.ts/);
+		assert.match(text, /\/repo\/codemode-mod\.ts/);
 		assert.equal(app.notices.length, 1);
 		assert.match(app.notices[0], /^Slimmed compaction file list /);
 
