@@ -209,7 +209,7 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 		assert.equal(app.notices.length, 1);
 	});
 
-	it("slims compactionSummary file lists to recent 3 compactions in LRU order", async () => {
+	it("slims compactionSummary file lists only on idle expiry (same trigger as tool pruning) and persists across /reload", async () => {
 		const toolEntry = (name: "read" | "edit", path: string) => ({
 			type: "message",
 			message: {
@@ -229,7 +229,7 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 			{ type: "compaction", timestamp: 400 },
 			toolEntry("edit", "/repo/latest-mod.ts"),
 		];
-		const app = harness({ initialBranch: branch });
+		const app = harness({ initialBranch: branch, idleThresholdMs: 60_000, initialNow: 1_010_000 });
 		await app.emit("session_start");
 
 		const summaryMsg: ContextMessageLike = {
@@ -252,12 +252,36 @@ describe("context-prune (Set<toolCallId> microcompact)", () => {
 				"</modified-files>",
 			].join("\n"),
 		};
-		const res = await app.emit("context", { messages: [summaryMsg, { role: "user", content: "hi" }] });
+		const msgs: ContextMessageLike[] = [
+			summaryMsg,
+			{ role: "user", content: "hi", timestamp: 1_000_000 },
+			{ role: "assistant", timestamp: 1_001_000, content: [{ type: "text", text: "hello" }] },
+			{ role: "user", content: "next", timestamp: 1_005_000 },
+		];
+
+		// Active turn (< 60s) -> does NOT touch compactionSummary so hot cache stays intact.
+		assert.equal(await app.emit("context", { messages: msgs }), undefined);
+		assert.equal(app.notices.length, 0);
+
+		// Idle-expired turn (>= 60s) -> slims compactionSummary, persists slimFiles, notifies once.
+		app.setNow(1_100_000);
+		const res = await app.emit("context", { messages: msgs });
 		assert.ok(res?.messages);
 		const text = res.messages[0].summary as string;
 		assert.doesNotMatch(text, /ancient-read|scratch\.txt/);
 		assert.match(text, /\/repo\/c3-read\.ts/);
 		assert.equal(app.notices.length, 1);
 		assert.match(app.notices[0], /^Slimmed compaction file list /);
+
+		// Immediate /reload (< 60s) -> restores slimFiles from branch and keeps prefix identical without re-notifying.
+		const afterIdleReply: ContextMessageLike[] = [
+			...msgs,
+			{ role: "assistant", timestamp: 1_100_500, content: [{ type: "text", text: "ok" }] },
+		];
+		app.setNow(1_102_000);
+		await app.emit("session_start");
+		const reloaded = await app.emit("context", { messages: afterIdleReply });
+		assert.equal(reloaded?.messages[0].summary, text);
+		assert.equal(app.notices.length, 1);
 	});
 });

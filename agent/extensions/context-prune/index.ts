@@ -26,6 +26,11 @@ export interface ContextPruneOptions {
 	now?: () => number;
 }
 
+export interface RestoredPruneState {
+	ids: Set<string>;
+	slimFiles: RecentCompactionFiles | null;
+}
+
 function formatApproxTokens(chars: number): string {
 	const tokens = Math.round(chars / 4);
 	if (tokens >= 1000) return `~${(tokens / 1000).toFixed(1)}k tokens`;
@@ -40,11 +45,12 @@ function readEnvIdleMs(): number | undefined {
 }
 
 /**
- * Rebuild the active set of pruned `toolCallId`s from the current session
- * branch since the latest compaction boundary.
+ * Rebuild the active prune state (`ids` + optional `slimFiles`) from the
+ * current session branch since the latest compaction boundary.
  */
-export function restorePrunedIds(branch: readonly any[]): Set<string> {
+export function restorePruneState(branch: readonly any[]): RestoredPruneState {
 	const ids = new Set<string>();
+	let slimFiles: RecentCompactionFiles | null = null;
 	let start = 0;
 	for (let i = branch.length - 1; i >= 0; i -= 1) {
 		if (branch[i]?.type === "compaction") {
@@ -54,16 +60,21 @@ export function restorePrunedIds(branch: readonly any[]): Set<string> {
 	}
 	for (let i = start; i < branch.length; i += 1) {
 		const entry = branch[i];
-		if (entry?.type === "custom" && entry?.customType === ENTRY_TYPE) {
-			const list = entry?.data?.ids;
-			if (Array.isArray(list)) {
-				for (const id of list) {
-					if (typeof id === "string" && id) ids.add(id);
-				}
+		if (entry?.type !== "custom" || entry?.customType !== ENTRY_TYPE) continue;
+		const data = entry?.data;
+		if (Array.isArray(data?.ids)) {
+			for (const id of data.ids) {
+				if (typeof id === "string" && id) ids.add(id);
 			}
 		}
+		if (data?.slimFiles && Array.isArray(data.slimFiles.readFiles) && Array.isArray(data.slimFiles.modifiedFiles)) {
+			slimFiles = {
+				readFiles: data.slimFiles.readFiles.filter((x: unknown) => typeof x === "string"),
+				modifiedFiles: data.slimFiles.modifiedFiles.filter((x: unknown) => typeof x === "string"),
+			};
+		}
 	}
-	return ids;
+	return { ids, slimFiles };
 }
 
 export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
@@ -75,13 +86,12 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 	const now = options.now ?? Date.now;
 
 	let prunedIds = new Set<string>();
-	let recentCompactionFiles: RecentCompactionFiles | null = null;
-	let notifiedSlim = false;
+	let slimFiles: RecentCompactionFiles | null = null;
 
 	const syncFromBranch = (branch: readonly any[]) => {
-		prunedIds = restorePrunedIds(branch);
-		recentCompactionFiles = collectRecentCompactionFiles(branch);
-		notifiedSlim = false;
+		const restored = restorePruneState(branch);
+		prunedIds = restored.ids;
+		slimFiles = restored.slimFiles;
 	};
 
 	pi.on("session_start", (_event, ctx) => {
@@ -98,27 +108,46 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 
 	pi.on("context", (event, ctx) => {
 		const rawMessages = (event.messages ?? []) as unknown as readonly ContextMessageLike[];
-		const slimmed = slimCompactionSummary(rawMessages, recentCompactionFiles);
-		const messages = slimmed.messages;
-
-		if (slimmed.savedChars > 0 && !notifiedSlim) {
-			notifiedSlim = true;
-			const kb = (slimmed.savedChars / 1024).toFixed(1);
-			ctx.ui?.notify?.(
-				`Slimmed compaction file list (${formatApproxTokens(slimmed.savedChars)}, ${kb} KB)`,
-				"info",
-			);
-		}
-
 		const hasPromptCache = Boolean((ctx.model as { promptCache?: unknown } | undefined)?.promptCache);
 		const thresholdMs = hasPromptCache ? warmedIdleThresholdMs : idleThresholdMs;
-		const lastAssistantAt = latestAssistantTimestamp(messages);
+		const lastAssistantAt = latestAssistantTimestamp(rawMessages);
+		const isIdleExpired = lastAssistantAt !== undefined && now() - lastAssistantAt >= thresholdMs;
 
-		if (lastAssistantAt !== undefined && now() - lastAssistantAt >= thresholdMs) {
-			const delta = selectNewPrunableToolIds(messages, prunedIds, keepRecentToolResults, minPruneChars);
+		if (isIdleExpired) {
+			let newlySlimmedChars = 0;
+			let newlySlimmedFiles: RecentCompactionFiles | undefined;
+			if (!slimFiles) {
+				const candidate = collectRecentCompactionFiles(ctx.sessionManager.getBranch?.() ?? []);
+				if (candidate) {
+					const check = slimCompactionSummary(rawMessages, candidate);
+					if (check.savedChars > 0) {
+						slimFiles = candidate;
+						newlySlimmedFiles = candidate;
+						newlySlimmedChars = check.savedChars;
+					}
+				}
+			}
+
+			const delta = selectNewPrunableToolIds(rawMessages, prunedIds, keepRecentToolResults, minPruneChars);
 			if (delta.newIds.length > 0) {
 				for (const id of delta.newIds) prunedIds.add(id);
-				pi.appendEntry?.(ENTRY_TYPE, { ids: delta.newIds });
+			}
+
+			if (delta.newIds.length > 0 || newlySlimmedFiles) {
+				const payload: { ids?: string[]; slimFiles?: RecentCompactionFiles } = {};
+				if (delta.newIds.length > 0) payload.ids = delta.newIds;
+				if (newlySlimmedFiles) payload.slimFiles = newlySlimmedFiles;
+				pi.appendEntry?.(ENTRY_TYPE, payload);
+			}
+
+			if (newlySlimmedChars > 0) {
+				const kb = (newlySlimmedChars / 1024).toFixed(1);
+				ctx.ui?.notify?.(
+					`Slimmed compaction file list (${formatApproxTokens(newlySlimmedChars)}, ${kb} KB)`,
+					"info",
+				);
+			}
+			if (delta.newIds.length > 0) {
 				const kb = (delta.savedChars / 1024).toFixed(1);
 				const noun = delta.newIds.length === 1 ? "output" : "outputs";
 				ctx.ui?.notify?.(
@@ -128,9 +157,10 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 			}
 		}
 
-		const applied = applyPrunedToolIds(messages, prunedIds);
+		const slimmed = slimCompactionSummary(rawMessages, slimFiles);
+		const applied = applyPrunedToolIds(slimmed.messages, prunedIds);
 		if (applied.appliedCount === 0 && slimmed.savedChars === 0) return;
-		const finalMessages = applied.appliedCount > 0 ? applied.messages : messages;
+		const finalMessages = applied.appliedCount > 0 ? applied.messages : slimmed.messages;
 		return { messages: finalMessages as unknown as typeof event.messages };
 	});
 }
