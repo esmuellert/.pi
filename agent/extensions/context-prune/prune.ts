@@ -22,11 +22,13 @@ export interface RecentCompactionFiles {
 	modifiedFiles: string[];
 }
 
-const NOISE_PATH_RE = /(?:^|\/)(?:tmp|private\/tmp|var\/folders|node_modules|\.pnpm)(?:\/|$)/i;
+const NOISE_SEGMENTS = new Set(["tmp", "var", "node_modules", ".pnpm"]);
 
 function isNoisePath(filePath: string): boolean {
-	const normalized = filePath.replace(/\\/g, "/");
-	return NOISE_PATH_RE.test(normalized);
+	const normalized = filePath.replaceAll("\\", "/");
+	if (normalized.startsWith("/private/tmp/") || normalized.startsWith("/var/folders/")) return true;
+	const parts = normalized.split("/");
+	return parts.some((seg) => NOISE_SEGMENTS.has(seg.toLowerCase()));
 }
 
 /**
@@ -73,10 +75,15 @@ export function collectRecentCompactionFiles(
 }
 
 function replaceFileTag(text: string, tag: "read-files" | "modified-files", files: readonly string[]): string {
-	const re = new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`, "g");
-	if (!re.test(text)) return text;
-	const replacement = files.length > 0 ? `<${tag}>\n${files.join("\n")}\n</${tag}>` : "";
-	return text.replace(re, replacement).replace(/\n{3,}/g, "\n\n").trimEnd();
+	const openTag = `<${tag}>`;
+	const closeTag = `</${tag}>`;
+	const start = text.indexOf(openTag);
+	if (start === -1) return text;
+	const end = text.indexOf(closeTag, start + openTag.length);
+	if (end === -1) return text;
+	const replacement = files.length > 0 ? `${openTag}\n${files.join("\n")}\n${closeTag}` : "";
+	const updated = text.slice(0, start) + replacement + text.slice(end + closeTag.length);
+	return updated.replaceAll("\n\n\n", "\n\n").trimEnd();
 }
 
 /**
@@ -130,28 +137,6 @@ export function slimCompactionSummary(
 	return { messages: [...messages], savedChars: 0 };
 }
 
-export interface PruneResult {
-	messages: ContextMessageLike[];
-	prunedCount: number;
-	savedChars: number;
-}
-
-/**
- * Find the index before the last `keepRecentTurns` user messages.
- * Everything at or after this index is protected from pruning.
- */
-export function findTurnCutoff(messages: readonly ContextMessageLike[], keepRecentTurns: number): number {
-	if (keepRecentTurns <= 0) return messages.length;
-	let userTurns = 0;
-	for (let i = messages.length - 1; i >= 0; i -= 1) {
-		if (messages[i]?.role === "user") {
-			userTurns += 1;
-			if (userTurns >= keepRecentTurns) return i;
-		}
-	}
-	return 0;
-}
-
 function measureText(content: string | ContentPart[] | undefined): { chars: number; lines: number } {
 	if (typeof content === "string") {
 		return { chars: content.length, lines: content.length === 0 ? 0 : content.split("\n").length };
@@ -178,15 +163,14 @@ function summarizeToolArgs(args: Record<string, unknown> | undefined): string | 
 		(typeof args.query === "string" && args.query) ||
 		undefined;
 	if (!candidate) return undefined;
-	const oneLine = candidate.replace(/\s+/g, " ").trim();
+	const oneLine = candidate.split(/\s+/).join(" ").trim();
 	if (!oneLine) return undefined;
 	return oneLine.length > 60 ? `${oneLine.slice(0, 57)}...` : oneLine;
 }
 
-function collectToolSummaries(messages: readonly ContextMessageLike[], limit: number): Map<string, string> {
+function collectToolSummaries(messages: readonly ContextMessageLike[]): Map<string, string> {
 	const map = new Map<string, string>();
-	for (let i = 0; i < limit; i += 1) {
-		const msg = messages[i];
+	for (const msg of messages) {
 		if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue;
 		for (const part of msg.content) {
 			if (part?.type !== "toolCall" || typeof part.id !== "string") continue;
@@ -205,30 +189,92 @@ function placeholder(toolName: string | undefined, target: string | undefined, l
 }
 
 /**
- * Deterministically replace oversized text payloads in `toolResult` messages
- * strictly before `watermark`. Preserves message structure, non-text parts,
+ * Latest timestamp among `assistant` messages in `messages`, matching Claude
+ * Code's time-based microcompact anchor.
+ */
+export function latestAssistantTimestamp(messages: readonly ContextMessageLike[]): number | undefined {
+	for (let i = messages.length - 1; i >= 0; i -= 1) {
+		const msg = messages[i];
+		if (msg?.role !== "assistant") continue;
+		const ts = msg.timestamp;
+		if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+		if (typeof ts === "string") {
+			const parsed = Date.parse(ts);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+	}
+	return undefined;
+}
+
+const SKIP_TOOLS = new Set(["edit", "write"]);
+
+export interface NewlyPrunedResult {
+	newIds: string[];
+	savedChars: number;
+}
+
+/**
+ * Select oversized `toolResult` IDs not yet in `prunedIds`, keeping the most
+ * recent `keepRecentToolResults` eligible tool results intact (matching Claude
+ * Code's `keepRecent = 5` microcompact rule).
+ */
+export function selectNewPrunableToolIds(
+	messages: readonly ContextMessageLike[],
+	prunedIds: ReadonlySet<string>,
+	keepRecentToolResults: number,
+	minPruneChars: number,
+): NewlyPrunedResult {
+	const eligibleIndices: number[] = [];
+	for (let i = 0; i < messages.length; i += 1) {
+		const msg = messages[i];
+		if (msg?.role !== "toolResult") continue;
+		if (typeof msg.toolCallId !== "string" || !msg.toolCallId) continue;
+		if (msg.toolName && SKIP_TOOLS.has(msg.toolName)) continue;
+		eligibleIndices.push(i);
+	}
+
+	const cutoffCount = Math.max(0, eligibleIndices.length - Math.max(0, keepRecentToolResults));
+	if (cutoffCount === 0) return { newIds: [], savedChars: 0 };
+
+	const targets = collectToolSummaries(messages);
+	const newIds: string[] = [];
+	let savedChars = 0;
+
+	for (let k = 0; k < cutoffCount; k += 1) {
+		const msg = messages[eligibleIndices[k]];
+		const id = msg.toolCallId as string;
+		if (prunedIds.has(id)) continue;
+		const { chars, lines } = measureText(msg.content);
+		if (chars < minPruneChars) continue;
+		const note = placeholder(msg.toolName, targets.get(id), lines, chars);
+		newIds.push(id);
+		savedChars += Math.max(0, chars - note.length);
+	}
+
+	return { newIds, savedChars };
+}
+
+/**
+ * Deterministically replace text payloads for every `toolResult` whose
+ * `toolCallId` is in `prunedIds`. Preserves message structure, non-text parts,
  * and tool_use/tool_result pairing.
  */
-export function pruneBeforeWatermark(
+export function applyPrunedToolIds(
 	messages: readonly ContextMessageLike[],
-	watermark: number,
-	minPruneChars: number,
-): PruneResult {
-	const limit = Math.min(Math.max(0, watermark), messages.length);
-	if (limit === 0) return { messages: [...messages], prunedCount: 0, savedChars: 0 };
+	prunedIds: ReadonlySet<string>,
+): { messages: ContextMessageLike[]; appliedCount: number } {
+	if (prunedIds.size === 0) return { messages: [...messages], appliedCount: 0 };
 
-	const targets = collectToolSummaries(messages, limit);
-	let prunedCount = 0;
-	let savedChars = 0;
-	const out = messages.map((msg, index) => {
-		if (index >= limit || msg?.role !== "toolResult") return msg;
+	const targets = collectToolSummaries(messages);
+	let appliedCount = 0;
+
+	const out = messages.map((msg) => {
+		if (msg?.role !== "toolResult" || typeof msg.toolCallId !== "string") return msg;
+		if (!prunedIds.has(msg.toolCallId)) return msg;
+
 		const { chars, lines } = measureText(msg.content);
-		if (chars < minPruneChars) return msg;
-
-		const target = typeof msg.toolCallId === "string" ? targets.get(msg.toolCallId) : undefined;
-		const note = placeholder(msg.toolName, target, lines, chars);
-		prunedCount += 1;
-		savedChars += Math.max(0, chars - note.length);
+		const note = placeholder(msg.toolName, targets.get(msg.toolCallId), lines, chars);
+		appliedCount += 1;
 
 		if (typeof msg.content === "string") {
 			return { ...msg, content: note };
@@ -240,5 +286,5 @@ export function pruneBeforeWatermark(
 		return msg;
 	});
 
-	return { messages: out, prunedCount, savedChars };
+	return { messages: out, appliedCount };
 }

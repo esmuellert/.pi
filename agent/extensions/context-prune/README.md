@@ -1,18 +1,21 @@
 # context-prune
 
-Non-destructively prunes large, old `toolResult` payloads from the outgoing LLM
-context **only after an idle gap where the prompt cache has already expired**.
+Non-destructively clears oversized, old `toolResult` payloads from the outgoing
+LLM context **only after an idle gap where the prompt cache has expired**,
+combining Claude Code's time-based `microcompact` rule with OpenCode DCP's
+`Set<toolCallId>` tracking:
 
-- **Cache-safe**: does nothing during active back-and-forth turns; once an idle
-  gap exceeds the threshold (default 10 min for models without idle cache
-  warming such as Gemini, or 35 min for models with `promptCache` such as
-  Claude Opus 5.5), it advances a frozen watermark, posts a one-time UI notice,
-  and applies the exact same deterministic pruning on subsequent turns so the
-  new prefix stays cache-hot.
-- **Protocol-safe**: never deletes messages or breaks `tool_use` / `tool_result`
-  pairing; only replaces oversized text blocks inside old `toolResult` messages
-  with a single-line placeholder.
-- **Non-destructive**: modifies only the in-memory `context` copy; session
-  `.jsonl` files and terminal history remain untouched.
+- **Time-anchored to the last assistant reply**: checks `now - latestAssistantTimestamp(messages)`
+  against 10 min (models without idle cache warming, e.g. Gemini) or 35 min
+  (models with `promptCache`, e.g. Claude Opus 5.5).
+- **Exact `Set<toolCallId>` tracking**: keeps the 5 most recent eligible tool
+  results (and `edit`/`write` results) intact, appends newly pruned `toolCallId`s
+  to a persisted `context-prune` branch entry, and reports **only the incremental
+  delta** in `ctx.ui.notify`.
+- **Compaction summary slimming**: replaces the unbounded `<read-files>` and
+  `<modified-files>` lists on `compactionSummary` with an LRU list from the
+  latest 3 compactions (excluding `/tmp`, `node_modules`, etc.).
+- **Non-destructive**: rewrites only the in-memory `context` copy; session
+  `.jsonl` history remains untouched.
 
 Override the idle threshold with `PI_CONTEXT_PRUNE_IDLE_MS` (milliseconds).

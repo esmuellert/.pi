@@ -2,24 +2,26 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	type ContextMessageLike,
 	type RecentCompactionFiles,
+	applyPrunedToolIds,
 	collectRecentCompactionFiles,
-	findTurnCutoff,
-	pruneBeforeWatermark,
+	latestAssistantTimestamp,
+	selectNewPrunableToolIds,
 	slimCompactionSummary,
 } from "./prune.ts";
 
 // Models without Pi idle cache warming (e.g. Gemini) use a 10-minute idle
 // threshold; models with promptCache (e.g. Claude Opus 5.5, warmed for 30 min)
-// wait 35 minutes so pruning only advances after the cache has genuinely expired.
+// wait 35 minutes so pruning only runs after the cache has genuinely expired.
 export const DEFAULT_IDLE_THRESHOLD_MS = 10 * 60 * 1000;
 export const DEFAULT_WARMED_IDLE_THRESHOLD_MS = 35 * 60 * 1000;
-export const DEFAULT_KEEP_RECENT_TURNS = 4;
+export const DEFAULT_KEEP_RECENT_TOOL_RESULTS = 5;
 export const DEFAULT_MIN_PRUNE_CHARS = 1500;
+export const ENTRY_TYPE = "context-prune";
 
 export interface ContextPruneOptions {
 	idleThresholdMs?: number;
 	warmedIdleThresholdMs?: number;
-	keepRecentTurns?: number;
+	keepRecentToolResults?: number;
 	minPruneChars?: number;
 	now?: () => number;
 }
@@ -37,49 +39,47 @@ function readEnvIdleMs(): number | undefined {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-export const ENTRY_TYPE = "context-prune-state";
-
-function latestWatermark(branch: readonly any[]): number {
+/**
+ * Rebuild the active set of pruned `toolCallId`s from the current session
+ * branch since the latest compaction boundary.
+ */
+export function restorePrunedIds(branch: readonly any[]): Set<string> {
+	const ids = new Set<string>();
+	let start = 0;
 	for (let i = branch.length - 1; i >= 0; i -= 1) {
+		if (branch[i]?.type === "compaction") {
+			start = i + 1;
+			break;
+		}
+	}
+	for (let i = start; i < branch.length; i += 1) {
 		const entry = branch[i];
-		if (entry?.type === "compaction") return 0;
 		if (entry?.type === "custom" && entry?.customType === ENTRY_TYPE) {
-			const w = entry?.data?.watermark;
-			if (typeof w === "number" && Number.isInteger(w) && w >= 0) return w;
+			const list = entry?.data?.ids;
+			if (Array.isArray(list)) {
+				for (const id of list) {
+					if (typeof id === "string" && id) ids.add(id);
+				}
+			}
 		}
 	}
-	return 0;
-}
-
-function latestBranchTimestamp(branch: readonly any[]): number | undefined {
-	for (let i = branch.length - 1; i >= 0; i -= 1) {
-		const entry = branch[i];
-		const ts = entry?.message?.timestamp ?? entry?.timestamp;
-		if (typeof ts === "number" && Number.isFinite(ts)) return ts;
-		if (typeof ts === "string") {
-			const parsed = Date.parse(ts);
-			if (Number.isFinite(parsed)) return parsed;
-		}
-	}
-	return undefined;
+	return ids;
 }
 
 export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 	const envIdleMs = readEnvIdleMs();
 	const idleThresholdMs = options.idleThresholdMs ?? envIdleMs ?? DEFAULT_IDLE_THRESHOLD_MS;
 	const warmedIdleThresholdMs = options.warmedIdleThresholdMs ?? envIdleMs ?? DEFAULT_WARMED_IDLE_THRESHOLD_MS;
-	const keepRecentTurns = options.keepRecentTurns ?? DEFAULT_KEEP_RECENT_TURNS;
+	const keepRecentToolResults = options.keepRecentToolResults ?? DEFAULT_KEEP_RECENT_TOOL_RESULTS;
 	const minPruneChars = options.minPruneChars ?? DEFAULT_MIN_PRUNE_CHARS;
 	const now = options.now ?? Date.now;
 
-	let watermark = 0;
-	let lastActivityAt: number | undefined;
+	let prunedIds = new Set<string>();
 	let recentCompactionFiles: RecentCompactionFiles | null = null;
 	let notifiedSlim = false;
 
 	const syncFromBranch = (branch: readonly any[]) => {
-		watermark = latestWatermark(branch);
-		lastActivityAt = latestBranchTimestamp(branch) ?? now();
+		prunedIds = restorePrunedIds(branch);
 		recentCompactionFiles = collectRecentCompactionFiles(branch);
 		notifiedSlim = false;
 	};
@@ -93,16 +93,14 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 	});
 
 	pi.on("session_compact", (_event, ctx) => {
-		watermark = 0;
-		lastActivityAt = now();
-		recentCompactionFiles = collectRecentCompactionFiles(ctx.sessionManager.getBranch?.() ?? []);
-		notifiedSlim = false;
+		syncFromBranch(ctx.sessionManager.getBranch?.() ?? []);
 	});
 
 	pi.on("context", (event, ctx) => {
 		const rawMessages = (event.messages ?? []) as unknown as readonly ContextMessageLike[];
 		const slimmed = slimCompactionSummary(rawMessages, recentCompactionFiles);
 		const messages = slimmed.messages;
+
 		if (slimmed.savedChars > 0 && !notifiedSlim) {
 			notifiedSlim = true;
 			const kb = (slimmed.savedChars / 1024).toFixed(1);
@@ -112,42 +110,27 @@ export default function (pi: ExtensionAPI, options: ContextPruneOptions = {}) {
 			);
 		}
 
-		const currentNow = now();
 		const hasPromptCache = Boolean((ctx.model as { promptCache?: unknown } | undefined)?.promptCache);
 		const thresholdMs = hasPromptCache ? warmedIdleThresholdMs : idleThresholdMs;
-		const safeCutoff = findTurnCutoff(messages, keepRecentTurns);
+		const lastAssistantAt = latestAssistantTimestamp(messages);
 
-		let advanced = false;
-		if (lastActivityAt !== undefined && currentNow - lastActivityAt >= thresholdMs) {
-			if (safeCutoff > watermark) {
-				watermark = safeCutoff;
-				advanced = true;
-				pi.appendEntry?.(ENTRY_TYPE, { watermark });
+		if (lastAssistantAt !== undefined && now() - lastAssistantAt >= thresholdMs) {
+			const delta = selectNewPrunableToolIds(messages, prunedIds, keepRecentToolResults, minPruneChars);
+			if (delta.newIds.length > 0) {
+				for (const id of delta.newIds) prunedIds.add(id);
+				pi.appendEntry?.(ENTRY_TYPE, { ids: delta.newIds });
+				const kb = (delta.savedChars / 1024).toFixed(1);
+				const noun = delta.newIds.length === 1 ? "output" : "outputs";
+				ctx.ui?.notify?.(
+					`Pruned ${delta.newIds.length} old tool ${noun} (${formatApproxTokens(delta.savedChars)}, ${kb} KB)`,
+					"info",
+				);
 			}
 		}
-		lastActivityAt = currentNow;
 
-		const effectiveWatermark = Math.min(watermark, safeCutoff);
-		if (effectiveWatermark === 0) {
-			return slimmed.savedChars > 0 ? { messages: messages as unknown as typeof event.messages } : undefined;
-		}
-
-		const result = pruneBeforeWatermark(messages, effectiveWatermark, minPruneChars);
-		if (result.prunedCount === 0) {
-			return slimmed.savedChars > 0 ? { messages: messages as unknown as typeof event.messages } : undefined;
-		}
-		if (advanced) {
-			const kb = (result.savedChars / 1024).toFixed(1);
-			const noun = result.prunedCount === 1 ? "output" : "outputs";
-			ctx.ui?.notify?.(
-				`Pruned ${result.prunedCount} old tool ${noun} (${formatApproxTokens(result.savedChars)}, ${kb} KB)`,
-				"info",
-			);
-		}
-		return { messages: result.messages as unknown as typeof event.messages };
-	});
-
-	pi.on("agent_end", () => {
-		lastActivityAt = now();
+		const applied = applyPrunedToolIds(messages, prunedIds);
+		if (applied.appliedCount === 0 && slimmed.savedChars === 0) return;
+		const finalMessages = applied.appliedCount > 0 ? applied.messages : messages;
+		return { messages: finalMessages as unknown as typeof event.messages };
 	});
 }
