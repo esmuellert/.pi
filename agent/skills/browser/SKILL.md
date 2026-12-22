@@ -5,8 +5,9 @@ description: Drive a real Chrome window — read pages as an accessibility tree,
 
 # browser
 
-A real Chrome window, driven from the shell. It stays open between commands and
-keeps its logins, so you can watch what is happening and take over by hand.
+A real Chrome (or Microsoft Edge fallback) window, driven from the shell. It
+stays open between commands and keeps its logins, so you can watch what is
+happening and take over by hand.
 
 ```bash
 cd ~/.pi/agent/skills/browser/scripts
@@ -110,6 +111,10 @@ use `dialog.mjs` for that click instead.
 node eval.mjs 'document.title'
 node eval.mjs 'const rows = [...document.querySelectorAll("tr")]; return rows.length;'
 node eval.mjs 'document.body.innerHTML' --frame 1
+node eval.mjs - << 'EOF'
+const headings = [...document.querySelectorAll("h1, h2")].map((h) => h.textContent.trim());
+return headings;
+EOF
 ```
 
 The escape hatch for anything the other commands do not cover. A bare

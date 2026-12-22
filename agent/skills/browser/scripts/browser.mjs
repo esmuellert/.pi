@@ -64,22 +64,36 @@ export function outputDir() {
 	return dir;
 }
 
-/** Where Chrome installs itself, per platform. */
+/** Where Chrome (or Chromium-based Edge as fallback) installs itself, per platform. */
 const CHROME_PATHS = {
-	darwin: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+	darwin: [
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+	],
 	win32: [
 		join(process.env.PROGRAMFILES ?? "C:\\Program Files", "Google\\Chrome\\Application\\chrome.exe"),
 		join(process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)", "Google\\Chrome\\Application\\chrome.exe"),
 		join(process.env.LOCALAPPDATA ?? "", "Google\\Chrome\\Application\\chrome.exe"),
+		join(process.env.PROGRAMFILES ?? "C:\\Program Files", "Microsoft\\Edge\\Application\\msedge.exe"),
+		join(process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)", "Microsoft\\Edge\\Application\\msedge.exe"),
+		join(process.env.LOCALAPPDATA ?? "", "Microsoft\\Edge\\Application\\msedge.exe"),
 	],
-	linux: ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"],
+	linux: [
+		"/usr/bin/google-chrome",
+		"/usr/bin/google-chrome-stable",
+		"/usr/bin/chromium",
+		"/usr/bin/chromium-browser",
+		"/snap/bin/chromium",
+		"/usr/bin/microsoft-edge",
+		"/usr/bin/microsoft-edge-stable",
+	],
 };
 
 /** The browser binary, or undefined when none of the usual places has one. */
-export function browserBinary() {
-	if (process.env.BROWSER_BIN) return process.env.BROWSER_BIN;
-	for (const candidate of CHROME_PATHS[process.platform] ?? []) {
-		if (candidate && existsSync(candidate)) return candidate;
+export function browserBinary({ env = process.env, platform = process.platform, exists = existsSync } = {}) {
+	if (env.BROWSER_BIN) return env.BROWSER_BIN;
+	for (const candidate of CHROME_PATHS[platform] ?? []) {
+		if (candidate && exists(candidate)) return candidate;
 	}
 	return undefined;
 }
@@ -131,7 +145,7 @@ export async function playwright() {
 async function install(dir) {
 	for (const [command, args] of [["pnpm", ["install"]], ["npm", ["install", "--no-audit", "--no-fund"]]]) {
 		const finished = await new Promise((resolve) => {
-			const child = spawn(command, args, { cwd: dir, stdio: "ignore", shell: process.platform === "win32" });
+			const child = spawn(command, args, { cwd: dir, stdio: "ignore", shell: process.platform === "win32", windowsHide: true });
 			child.on("error", () => resolve(false));
 			child.on("exit", (code) => resolve(code === 0));
 		});
@@ -167,7 +181,7 @@ export async function ensure({ launch = true } = {}) {
 	if (!launch) throw new Error(`nothing is listening on port ${PORT}`);
 	const binary = browserBinary();
 	if (!binary) {
-		throw new Error("Google Chrome is not installed. Install it from https://google.com/chrome, or set BROWSER_BIN.");
+		throw new Error("Neither Google Chrome nor Microsoft Edge is installed. Install Chrome/Edge, or set BROWSER_BIN.");
 	}
 	// Whether anyone has logged into this profile yet, asked before Chrome
 	// creates the directory. `started` only means we launched the browser, which
@@ -188,7 +202,7 @@ export async function ensure({ launch = true } = {}) {
 		// whole shape of this skill, so the restriction is turned off instead.
 		"--disable-features=DevToolsDebuggingRestrictions",
 		"about:blank",
-	], { detached: true, stdio: "ignore" });
+	], { detached: true, stdio: "ignore", windowsHide: true });
 	child.unref();
 
 	for (let waited = 0; waited < PORT_WAIT_MS; waited += PORT_POLL_MS) {
@@ -196,7 +210,7 @@ export async function ensure({ launch = true } = {}) {
 		const now = await version();
 		if (now) return { started: true, fresh, browser: now.Browser };
 	}
-	throw new Error(`Chrome started but never opened port ${PORT}`);
+	throw new Error(`Browser started (${binary}) but never opened port ${PORT}`);
 }
 
 /**

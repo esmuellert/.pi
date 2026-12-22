@@ -11,8 +11,11 @@
  * --frame runs inside one of the frames snapshot.mjs listed, which is the way
  * into anything like that.
  *
- * Usage: node eval.mjs '<expression>' [--tab <n>] [--frame <n>]
+ * Usage:
+ *   node eval.mjs '<expression>' [--tab <n>] [--frame <n>]
+ *   node eval.mjs - [--tab <n>] [--frame <n>] << 'EOF'
  */
+import { readFileSync } from "node:fs";
 import { connect, explain, runnable } from "./browser.mjs";
 
 const args = process.argv.slice(2);
@@ -20,11 +23,12 @@ const tabAt = args.indexOf("--tab");
 const tab = tabAt >= 0 ? args[tabAt + 1] : undefined;
 const frameAt = args.indexOf("--frame");
 const frameIndex = frameAt >= 0 ? Number(args[frameAt + 1]) : undefined;
-const expression = args.find((argument, index) => !argument.startsWith("--")
+const rawArg = args.find((argument, index) => !argument.startsWith("--")
 	&& !(tabAt >= 0 && index === tabAt + 1) && !(frameAt >= 0 && index === frameAt + 1));
+const expression = rawArg === "-" ? readFileSync(0, "utf8").trim() : rawArg;
 
 if (!expression) {
-	console.error("usage: node eval.mjs '<expression>' [--tab <n>] [--frame <n>]");
+	console.error("usage: node eval.mjs '<expression> | -' [--tab <n>] [--frame <n>]");
 	process.exit(1);
 }
 
