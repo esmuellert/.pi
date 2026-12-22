@@ -64,28 +64,28 @@ export function outputDir() {
 	return dir;
 }
 
-/** Where Chrome (or Chromium-based Edge as fallback) installs itself, per platform. */
+/** Where Microsoft Edge (preferred) or Google Chrome (fallback) installs itself, per platform. */
 const CHROME_PATHS = {
 	darwin: [
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 	],
 	win32: [
-		join(process.env.PROGRAMFILES ?? "C:\\Program Files", "Google\\Chrome\\Application\\chrome.exe"),
-		join(process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)", "Google\\Chrome\\Application\\chrome.exe"),
-		join(process.env.LOCALAPPDATA ?? "", "Google\\Chrome\\Application\\chrome.exe"),
 		join(process.env.PROGRAMFILES ?? "C:\\Program Files", "Microsoft\\Edge\\Application\\msedge.exe"),
 		join(process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)", "Microsoft\\Edge\\Application\\msedge.exe"),
 		join(process.env.LOCALAPPDATA ?? "", "Microsoft\\Edge\\Application\\msedge.exe"),
+		join(process.env.PROGRAMFILES ?? "C:\\Program Files", "Google\\Chrome\\Application\\chrome.exe"),
+		join(process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)", "Google\\Chrome\\Application\\chrome.exe"),
+		join(process.env.LOCALAPPDATA ?? "", "Google\\Chrome\\Application\\chrome.exe"),
 	],
 	linux: [
+		"/usr/bin/microsoft-edge",
+		"/usr/bin/microsoft-edge-stable",
 		"/usr/bin/google-chrome",
 		"/usr/bin/google-chrome-stable",
 		"/usr/bin/chromium",
 		"/usr/bin/chromium-browser",
 		"/snap/bin/chromium",
-		"/usr/bin/microsoft-edge",
-		"/usr/bin/microsoft-edge-stable",
 	],
 };
 
@@ -181,7 +181,7 @@ export async function ensure({ launch = true } = {}) {
 	if (!launch) throw new Error(`nothing is listening on port ${PORT}`);
 	const binary = browserBinary();
 	if (!binary) {
-		throw new Error("Neither Google Chrome nor Microsoft Edge is installed. Install Chrome/Edge, or set BROWSER_BIN.");
+		throw new Error("Neither Microsoft Edge nor Google Chrome is installed. Install Edge/Chrome, or set BROWSER_BIN.");
 	}
 	// Whether anyone has logged into this profile yet, asked before Chrome
 	// creates the directory. `started` only means we launched the browser, which

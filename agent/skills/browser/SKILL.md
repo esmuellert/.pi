@@ -5,7 +5,7 @@ description: Drive a real Chrome window — read pages as an accessibility tree,
 
 # browser
 
-A real Chrome (or Microsoft Edge fallback) window, driven from the shell. It
+A real Microsoft Edge (or Google Chrome fallback) window, driven from the shell. It
 stays open between commands and keeps its logins, so you can watch what is
 happening and take over by hand.
 

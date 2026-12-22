@@ -140,10 +140,10 @@ test("a handle records a tab id, not a position", () => {
 	assert.doesNotMatch(source, /pages\.indexOf\(session\.page\)/, "a position must not be stored");
 });
 
-test("browserBinary prefers Chrome and falls back to Microsoft Edge", () => {
-	const edgeOnly = (p) => p.toLowerCase().endsWith("msedge.exe");
+test("browserBinary prefers Microsoft Edge and falls back to Chrome", () => {
+	const chromeOnly = (p) => p.toLowerCase().endsWith("chrome.exe");
 	const both = (p) => p.toLowerCase().endsWith("chrome.exe") || p.toLowerCase().endsWith("msedge.exe");
-	assert.match(browserBinary({ env: {}, platform: "win32", exists: both }), /chrome\.exe$/i);
-	assert.match(browserBinary({ env: {}, platform: "win32", exists: edgeOnly }), /msedge\.exe$/i);
+	assert.match(browserBinary({ env: {}, platform: "win32", exists: both }), /msedge\.exe$/i);
+	assert.match(browserBinary({ env: {}, platform: "win32", exists: chromeOnly }), /chrome\.exe$/i);
 	assert.equal(browserBinary({ env: { BROWSER_BIN: "/custom/browser" }, platform: "win32", exists: () => false }), "/custom/browser");
 });
